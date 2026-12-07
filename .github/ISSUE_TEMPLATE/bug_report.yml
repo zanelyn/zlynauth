@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a bug in ZlynAuth
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include real client secrets, private keys, session cookies, or live tokens.
+        For security vulnerabilities, use [GitHub Security Advisories](https://github.com/zanelyn/zlynauth/security/advisories/new) instead of a public issue.
+  - type: dropdown
+    id: package
+    attributes:
+      label: Affected package
+      options:
+        - zlynauth (root)
+        - zlynauth/web
+        - zlynauth/native
+        - zlynauth/resource
+        - examples / docs
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: ZlynAuth version, Go version, OS, and OpenID Provider (if applicable)
+      placeholder: "v0.2.0, go1.27.4, linux/amd64, Keycloak 26"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps and observed behavior
+      description: Describe what you ran, what happened, and what you expected.
+    validations:
+      required: true

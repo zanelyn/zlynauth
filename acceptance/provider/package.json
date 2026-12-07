@@ -1,0 +1,9 @@
+{
+  "name": "zlynauth-web-acceptance",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "jose": "6.3.0",
+    "oidc-provider": "9.16.0"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  // Format the editor buffer with the same command used by the repository checks.
+  "go.formatTool": "custom",
+  "go.alternateTools": {
+    "customFormatter": "task"
+  },
+  "go.formatFlags": ["fmt:stdin"],
+
+  "files.autoSave": "off",
+  "files.encoding": "utf8",
+  "files.eol": "\n",
+  "files.insertFinalNewline": true,
+  "files.trimTrailingWhitespace": false,
+  "editor.formatOnSave": false,
+
+  "[go]": {
+    "editor.defaultFormatter": "golang.go",
+    "editor.formatOnSave": true,
+    "editor.formatOnSaveMode": "file",
+    "editor.codeActionsOnSave": {
+      "source.organizeImports": "never",
+      "source.fixAll": "never"
+    }
+  },
+  "[json]": {
+    "editor.formatOnSave": false
+  },
+  "[markdown]": {
+    "editor.formatOnSave": false,
+    "files.trimTrailingWhitespace": false
+  }
+}

@@ -1,0 +1,36 @@
+# Binaries & build outputs
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Local Go workspace
+/go.work
+/go.work.sum
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Editor & OS files
+/.vscode/*
+!/.vscode/extensions.json
+!/.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local development caches
+.foundation-sync-*
+node_modules/
+.ruff_cache/
+__pycache__/

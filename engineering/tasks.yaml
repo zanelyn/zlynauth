@@ -1,0 +1,62 @@
+version: "3"
+
+tasks:
+  fmt:check:
+    desc: Check Go formatting and text conventions across the working tree
+    vars: &no-cli-args
+      NO_CLI_ARGS: >-
+        {{- if or .CLI_ARGS_LIST .CLI_ARGS -}}
+        {{fail "This task takes no arguments. See docs/development/verification.md for scoped commands."}}
+        {{- end -}}
+    cmds:
+      - GOFLAGS=" " GOWORK=off go -C engineering tool github.com/zanelyn/go-foundation/cmd/format check
+
+  fmt:stdin:
+    desc: Format the editor buffer in its module
+    silent: true
+    interactive: true
+    vars: *no-cli-args
+    cmds:
+      - GOFLAGS=" " GOWORK=off go -C {{shellQuote (joinPath .ROOT_DIR "engineering")}} tool github.com/zanelyn/go-foundation/cmd/format stdin {{shellQuote .USER_WORKING_DIR}}
+
+  check:foundation:
+    desc: Compare the shared files and lock with the installed foundation
+    vars: *no-cli-args
+    cmds:
+      - GOFLAGS=" " GOWORK=off go -C engineering tool github.com/zanelyn/go-foundation/cmd/foundation check -root {{shellQuote .ROOT_DIR}}
+
+  check:staged:
+    desc: Check staged blobs using the caller's Git index
+    vars: *no-cli-args
+    dir: '{{.USER_WORKING_DIR}}'
+    cmds:
+      - |
+        export GOFLAGS=" " GOWORK=off
+        formatter=$(go -C {{shellQuote (joinPath .ROOT_DIR "engineering")}} tool -n github.com/zanelyn/go-foundation/cmd/format) || exit
+        "$formatter" staged
+
+  hooks:install:
+    desc: Install the optional pre-commit check
+    vars: *no-cli-args
+    cmds:
+      - GOFLAGS=" " GOWORK=off go -C engineering tool github.com/zanelyn/go-foundation/cmd/hooks
+
+  lint:version:
+    internal: true
+    run: once
+    silent: true
+    cmds:
+      - |
+        expected=$(GOFLAGS=" " GOWORK=off go -C engineering tool github.com/zanelyn/go-foundation/cmd/format version) || exit
+        actual=$(golangci-lint version --short) || exit
+        if [ "$actual" != "$expected" ]; then
+          printf 'golangci-lint %s is required, found %s\n' "$expected" "$actual" >&2
+          exit 1
+        fi
+
+  lint:config:
+    desc: Verify the repository lint configuration
+    vars: *no-cli-args
+    cmds:
+      - task: lint:version
+      - GOFLAGS=" " GOWORK=off golangci-lint config verify

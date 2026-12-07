@@ -1,0 +1,2 @@
+# Keep text checkouts on LF across platforms, including Windows.
+* text=auto eol=lf

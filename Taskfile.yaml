@@ -1,0 +1,64 @@
+version: "3"
+
+includes:
+  foundation:
+    taskfile: ./engineering/tasks.yaml
+    flatten: true
+
+tasks:
+  check:architecture:
+    desc: Check package registration, dependencies and public Go signatures
+    vars: &no-cli-args
+      NO_CLI_ARGS: &reject-args >-
+        {{- if or .CLI_ARGS_LIST .CLI_ARGS -}}
+        {{fail "This task takes no arguments. Use the scoped commands in docs/development/verification.md."}}
+        {{- end -}}
+    cmds:
+      - GOFLAGS=" " GOWORK=off go -C engineering run ./architecture -root ..
+
+  lint:
+    desc: Run golangci-lint on all packages
+    vars: &module-vars
+      NO_CLI_ARGS: *reject-args
+      MODULE_DIRS:
+        sh: GOFLAGS=" " GOWORK=off go -C engineering run ./architecture -list-modules
+    cmds:
+      - task: lint:version
+      - task: check:architecture
+      - for: &modules {var: MODULE_DIRS, split: "\n"}
+        cmd: cd {{shellQuote .ITEM}} && GOFLAGS=" " GOWORK=off golangci-lint run ./...
+
+  # A nonempty whitespace value also overrides GOFLAGS persisted by go env -w.
+  test:
+    desc: Run tests in every registered module
+    vars: *module-vars
+    cmds:
+      - for: *modules
+        cmd: GOFLAGS=" " GOWORK=off go -C {{shellQuote .ITEM}} test -count=1 ./...
+
+  test:race:
+    desc: Run all tests with the Go race detector
+    vars: *module-vars
+    cmds:
+      - for: *modules
+        cmd: GOFLAGS=" " GOWORK=off go -C {{shellQuote .ITEM}} test -race -count=1 ./...
+
+  build:
+    desc: Build all packages and link commands in every registered module
+    vars: *module-vars
+    cmds:
+      - for: *modules
+        cmd: GOFLAGS=" " GOWORK=off go -C {{shellQuote .ITEM}} build -o {{if eq OS "windows"}}NUL{{else}}/dev/null{{end}} ./...
+
+  check:
+    desc: Run the local quality gate
+    vars: *module-vars
+    cmds:
+      - task: check:foundation
+      - task: fmt:check
+      - task: lint:config
+      - task: lint
+      - for: *modules
+        cmd: GOFLAGS=" " GOWORK=off go -C {{shellQuote .ITEM}} mod tidy -diff
+      - task: test
+      - task: build

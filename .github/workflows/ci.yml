@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Quality gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: "off"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install engineering tools
+        uses: zanelyn/go-foundation/ci@0baca02e3534c54d2fdd3ff803918223e9a6b77e # v0.1.3
+      - name: Run quality gate
+        run: task check
+      - name: Run race detector
+        run: task test:race
+
+  consumer:
+    name: External module consumers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Verify all consumers against the checkout module zip
+        run: python3 acceptance/consumer.py --revision HEAD
+
+  windows-check:
+    name: Windows native check
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: "off"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install engineering tools
+        uses: zanelyn/go-foundation/ci@0baca02e3534c54d2fdd3ff803918223e9a6b77e # v0.1.3
+      - name: Verify shared foundation and formatting on Windows
+        run: task check:foundation fmt:check
+      - name: Test main module on Windows
+        run: go test -count=1 ./...
+      - name: Test engineering module on Windows
+        run: go -C engineering test -count=1 ./...
+
+  macos-check:
+    name: macOS native check
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: "off"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install engineering tools
+        uses: zanelyn/go-foundation/ci@0baca02e3534c54d2fdd3ff803918223e9a6b77e # v0.1.3
+      - name: Verify shared foundation and formatting on macOS
+        run: task check:foundation fmt:check
+      - name: Test main module on macOS
+        run: go test -count=1 ./...
+      - name: Test engineering module on macOS
+        run: go -C engineering test -count=1 ./...

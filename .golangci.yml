@@ -1,0 +1,46 @@
+version: "2"
+
+run:
+  timeout: 5m
+  allow-serial-runners: true
+
+formatters:
+  enable:
+    - gofmt
+    - gci
+  settings:
+    gofmt:
+      simplify: false
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errcheck
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gocritic
+    - gosec
+    - nilerr
+    - noctx
+    - revive
+    - sqlclosecheck
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    exhaustive:
+      default-signifies-exhaustive: false
+    forbidigo:
+      forbid:
+        - pattern: '^fmt\.Print.*$'
+          msg: "Send diagnostics to the logger and command output to an explicit writer."
+
+  exclusions:
+    generated: disable
