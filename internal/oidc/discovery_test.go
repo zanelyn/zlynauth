@@ -23,6 +23,8 @@ func TestDiscoveryRejectsUnsupportedRegistration(t *testing.T) {
 		{"authorization_endpoint", `"https://issuer.example/authorize?%73tate=fixed"`},
 		{"authorization_endpoint", `"https://issuer.example/authorize?nonce=fixed"`},
 		{"authorization_endpoint", `"https://issuer.example/authorize?prompt=none"`},
+		{"authorization_endpoint", `"https://issuer.example/authorize?tenant=one&%72equest="`},
+		{"authorization_endpoint", `"https://issuer.example/authorize?tenant=one&request_uri=fixed"`},
 		{"authorization_endpoint", `"https://issuer.example/authorize?max_age=60"`},
 		{"authorization_endpoint", `"https://issuer.example/authorize?%6dax%5fage"`},
 		{"token_endpoint", `"http://issuer.example/token"`},
@@ -181,7 +183,7 @@ func TestDiscoveryDefaultResponseModeAndGrantType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discovery with omitted response modes and grant types: %v", err)
 	}
-	if !p.CanSelectAccount() {
+	if !p.CanRequestAccountSelection() {
 		t.Fatal("omitted prompts disabled account selection")
 	}
 }

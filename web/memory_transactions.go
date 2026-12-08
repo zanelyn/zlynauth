@@ -37,7 +37,7 @@ func (s *memoryTransactions) Save(ctx context.Context, key TransactionKey, paylo
 		s.sweepLocked(now)
 	}
 	if len(s.pending) >= maxClientPending {
-		return ErrTooManyTransactions
+		return ErrTransactionStoreUnavailable
 	}
 	previous := s.pending[key.State]
 	s.pending[key.State] = memoryTransaction{payload: bytes.Clone(payload), bindingHash: key.Binding, expires: expiresAt}

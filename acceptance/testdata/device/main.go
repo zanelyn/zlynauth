@@ -40,14 +40,14 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	grant, err := client.LoginDevice(ctx, func(_ context.Context, auth native.DeviceAuthorization) error {
-		_, err := fmt.Printf("Verification URL: %s\nUser code: %s\n", auth.VerificationURI, auth.UserCode.Value())
+		_, err := fmt.Printf("Verification URL: %s\nUser code: %s\n", auth.VerificationURI.Value(), auth.UserCode.Value())
 		return err
 	})
-	if id == "expiring-device" && errors.Is(err, native.ErrDeviceCodeExpired) && grant.AccessToken.Value() == "" {
+	if id == "expiring-device" && errors.Is(err, native.ErrDeviceCodeExpired) && grant.AccessToken.IsZero() {
 		fmt.Println("expired")
 		return
 	}
-	if err != nil || grant.RefreshToken.Value() == "" {
+	if err != nil || grant.RefreshToken.IsZero() {
 		log.Fatal("device grant failed")
 	}
 	granted := []string{"catalog:list", "catalog:read"}
@@ -57,7 +57,7 @@ func main() {
 	}
 	checkCatalog(ctx, httpClient, catalog, grant, http.StatusOK, "")
 	checkCatalog(ctx, httpClient, os.Getenv("FIXTURE_OTHER_CATALOG"), grant, http.StatusUnauthorized, "invalid_token")
-	grant, err = client.Refresh(ctx, grant)
+	grant, err = client.Refresh(ctx, grant, native.RefreshOptions{})
 	if err != nil {
 		log.Fatal("refresh failed")
 	}
@@ -66,8 +66,7 @@ func main() {
 		log.Fatal("refresh changed consented scopes")
 	}
 	checkCatalog(ctx, httpClient, catalog, grant, http.StatusOK, "")
-	grant.Scopes = []string{"catalog:list"}
-	grant, err = client.Refresh(ctx, grant)
+	grant, err = client.Refresh(ctx, grant, native.RefreshOptions{Scopes: []string{"catalog:list"}})
 	if err != nil || !slices.Equal(grant.Scopes, []string{"catalog:list"}) {
 		log.Fatal("narrower refresh failed")
 	}

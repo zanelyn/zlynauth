@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/zanelyn/zlynauth"
 	"github.com/zanelyn/zlynauth/web"
 )
 
@@ -74,11 +75,21 @@ type sessionBrowser struct {
 	cookie *http.Cookie
 }
 
-func newSessionBrowser() *sessionBrowser {
+func newSessionBrowser(t *testing.T) *sessionBrowser {
+	t.Helper()
 	const issuer = "https://issuer.example"
-	login := &fakeLogin{identity: web.Identity{Issuer: issuer, Subject: "alice"}}
+	const clientID = "web-client"
+	client, err := web.New(t.Context(), web.Config{
+		Issuer: issuer, ClientID: clientID, ClientSecret: zlynauth.NewSecret("fixture"),
+		RedirectURI: "https://app.example" + callbackPath, PostLogoutRedirectURI: "https://app.example" + logoutCallbackPath,
+		HTTPClient: &http.Client{Transport: discoveryTransport{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := &fakeLogin{Client: client, identity: web.Identity{Issuer: issuer, Subject: "alice"}}
 	app := &application{
-		login: login, accounts: map[string]map[string]string{issuer: {"alice": "alice", "bob": "bob"}},
+		login: login, clientID: clientID, accounts: map[string]map[string]string{issuer: {"alice": "alice", "bob": "bob"}},
 		sessions: newSessionStore(),
 	}
 	return &sessionBrowser{app: app, login: login, routes: app.routes()}
@@ -110,21 +121,21 @@ func (b *sessionBrowser) serve(r *http.Request, cookie string) *httptest.Respons
 func (b *sessionBrowser) begin(t *testing.T, path, cookie string) string {
 	t.Helper()
 	w := b.get(t, path, cookie)
-	if w.Code != http.StatusFound || (cookie != "" && strings.Contains(b.login.returnTo, cookie)) {
+	if w.Code != http.StatusFound || (cookie != "" && strings.Contains(b.login.appData, cookie)) {
 		t.Fatal("Begin changed or exposed the application cookie")
 	}
 	for _, set := range (&http.Response{Header: w.Header()}).Cookies() {
-		if set.Name != browserCookie || set.Value == "" || !set.Secure || !set.HttpOnly ||
-			set.Path != "/" || set.SameSite != http.SameSiteLaxMode || strings.Contains(b.login.returnTo, set.Value) {
+		if set.Name == sessionCookie || set.Value == "" || !set.Secure || !set.HttpOnly ||
+			set.Path != "/" || set.SameSite != http.SameSiteLaxMode || strings.Contains(b.login.appData, set.Value) {
 			t.Fatal("Begin did not issue a secure browser cookie independent of the application session")
 		}
 	}
-	return b.login.returnTo
+	return b.login.appData
 }
 
 func (b *sessionBrowser) callback(t *testing.T, attempt, cookie, account string, status int) *httptest.ResponseRecorder {
 	t.Helper()
-	b.login.returnTo = attempt
+	b.login.appData = attempt
 	b.login.identity.Subject = account
 	w := b.get(t, callbackPath, cookie)
 	if w.Code != status {
@@ -158,7 +169,7 @@ func issuedSession(t *testing.T, w *httptest.ResponseRecorder) string {
 }
 
 func TestFreshSignInAfterLostResponses(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	first := b.begin(t, "/login", "")
 	original := issuedSession(t, b.callback(t, first, "", "alice", http.StatusSeeOther))
 	switchAccount := b.begin(t, "/switch-account", original)
@@ -189,7 +200,7 @@ func TestFreshSignInAfterLostResponses(t *testing.T) {
 func TestRecoveryCannotReviveRetiredReplacement(t *testing.T) {
 	for _, action := range []string{"rotate", "logout"} {
 		t.Run(action, func(t *testing.T) {
-			b := newSessionBrowser()
+			b := newSessionBrowser(t)
 			first := b.begin(t, "/login", "")
 			old := issuedSession(t, b.callback(t, first, "", "alice", http.StatusSeeOther))
 			switchAccount := b.begin(t, "/switch-account", old)
@@ -212,7 +223,7 @@ func TestRecoveryCannotReviveRetiredReplacement(t *testing.T) {
 }
 
 func TestDelayedLiveCallbackAfterSessionChange(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	first := b.begin(t, "/login", "")
 	alice := issuedSession(t, b.callback(t, first, "", "alice", http.StatusSeeOther))
 	delayed := b.begin(t, "/switch-account", alice)
@@ -234,10 +245,10 @@ func TestDelayedLiveCallbackAfterSessionChange(t *testing.T) {
 }
 
 func TestFreshSignInAfterRestart(t *testing.T) {
-	before := newSessionBrowser()
+	before := newSessionBrowser(t)
 	first := before.begin(t, "/login", "")
 	stale := issuedSession(t, before.callback(t, first, "", "alice", http.StatusSeeOther))
-	after := newSessionBrowser()
+	after := newSessionBrowser(t)
 	after.callback(t, first, stale, "alice", http.StatusConflict)
 	attempt := after.begin(t, "/login/settings", stale)
 	w := after.callback(t, attempt, stale, "alice", http.StatusSeeOther)
@@ -248,7 +259,7 @@ func TestFreshSignInAfterRestart(t *testing.T) {
 }
 
 func TestAnonymousTabsFinishInReverseOrder(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	projects := b.begin(t, "/login/projects", "")
 	settings := b.begin(t, "/login/settings", "")
 	first := b.callback(t, settings, "", "bob", http.StatusSeeOther)
@@ -265,7 +276,7 @@ func TestAnonymousTabsFinishInReverseOrder(t *testing.T) {
 }
 
 func TestSignOutInvalidatesPendingAnonymousSignIns(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	other := &sessionBrowser{app: b.app, login: b.login, routes: b.routes}
 	delayed := b.begin(t, "/login/projects", "")
 	winner := b.begin(t, "/login/settings", "")
@@ -292,7 +303,7 @@ func TestSignOutInvalidatesPendingAnonymousSignIns(t *testing.T) {
 
 func TestIdleExpiryReleasesSessionAndBrowser(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := newSessionBrowser()
+		b := newSessionBrowser(t)
 		attempt := b.begin(t, "/login", "")
 		bearer := issuedSession(t, b.callback(t, attempt, "", "alice", http.StatusSeeOther))
 		time.Sleep(sessionLifetime)
@@ -305,7 +316,7 @@ func TestIdleExpiryReleasesSessionAndBrowser(t *testing.T) {
 }
 
 func TestFreshAnonymousSignInReplacesLostBearer(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	first := b.begin(t, "/login", "")
 	alice := issuedSession(t, b.callback(t, first, "", "alice", http.StatusSeeOther))
 	b.callback(t, first, "", "alice", http.StatusConflict)

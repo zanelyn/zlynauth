@@ -211,7 +211,7 @@ func (s *callbackIssuer) signIn() (web.CallbackResult, error) {
 func (s *callbackIssuer) signInWith(ctx context.Context, client *web.Client) (web.CallbackResult, error) {
 	s.t.Helper()
 	w := httptest.NewRecorder()
-	if err := client.Begin(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "https://app.example/login", nil), web.LoginOptions{}); err != nil {
+	if err := deliverLogin(client, w, httptest.NewRequestWithContext(ctx, http.MethodGet, "https://app.example/login", nil), web.LoginOptions{}); err != nil {
 		s.t.Fatal(err)
 	}
 	location, err := url.Parse(w.Header().Get("Location"))
@@ -573,3 +573,38 @@ func (b discoveryTimeoutBody) Read([]byte) (int, error) {
 }
 
 func (discoveryTimeoutBody) Close() error { return nil }
+
+type cancelOnDiscoveryClose struct {
+	*callbackIssuer
+	cancel context.CancelFunc
+}
+
+func (tr cancelOnDiscoveryClose) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := tr.callbackIssuer.RoundTrip(req)
+	if err == nil {
+		res.Body = cancelOnCloseBody{res.Body, tr.cancel}
+	}
+	return res, err
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnCloseBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func TestDiscoveryPreservesCancellationDuringBodyClose(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &callbackIssuer{t: t, alg: zlynauth.ES256}
+	cfg := s.config()
+	cfg.HTTPClient.Transport = cancelOnDiscoveryClose{s, cancel}
+	if client, err := web.New(ctx, cfg); client != nil || err != context.Canceled { //nolint:errorlint // The caller gets the exact context error.
+		t.Fatalf("discovery returned client=%t, err=%v after cancellation during Body.Close", client != nil, err)
+	}
+}

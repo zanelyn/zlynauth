@@ -10,6 +10,8 @@ var (
 	ErrAccessDenied = errors.New("OAuth authorization declined")
 	// ErrInvalidGrant means the grant expired or the token endpoint rejected it.
 	ErrInvalidGrant = errors.New("OAuth grant expired or invalid")
+	// ErrInvalidScope means an issuer endpoint rejected the requested permissions with HTTP 400 invalid_scope.
+	ErrInvalidScope = errors.New("OAuth scope rejected")
 	// ErrRevocationUnavailable means discovery succeeded and the issuer omitted its revocation endpoint.
 	ErrRevocationUnavailable = errors.New("OAuth revocation unavailable")
 	// ErrDeviceAuthorizationUnavailable means the issuer does not advertise device authorization for this client.

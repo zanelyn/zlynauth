@@ -7,15 +7,23 @@ import (
 	"github.com/zanelyn/zlynauth/internal/oauthhttp"
 )
 
+// Bearer challenge error codes defined by RFC 6750 section 3.1.
+const (
+	ErrorInvalidRequest    = "invalid_request"
+	ErrorInvalidToken      = "invalid_token"
+	ErrorInsufficientScope = "insufficient_scope"
+)
+
 // BearerChallenge builds the WWW-Authenticate header value for RFC 6750 and
-// RFC 9728. Use an empty code for missing credentials, invalid_request for a
-// malformed request, invalid_token for a rejected token, or insufficient_scope
-// for a missing grant. Supply at least one of metadataURL, code, or a required scope.
+// RFC 9728. Use an empty code for missing credentials, [ErrorInvalidRequest]
+// for a malformed request, [ErrorInvalidToken] for a rejected token, or
+// [ErrorInsufficientScope] for a missing grant. Supply at least one of
+// metadataURL, code, or a required scope.
 func BearerChallenge(metadataURL, code string, requiredScopes ...string) (string, error) {
 	var params []string
 	switch code {
 	case "":
-	case "invalid_request", "invalid_token", "insufficient_scope":
+	case ErrorInvalidRequest, ErrorInvalidToken, ErrorInsufficientScope:
 		params = append(params, `error="`+code+`"`)
 	default:
 		return "", errors.New("invalid Bearer challenge error code")

@@ -47,7 +47,7 @@ func execute() int {
 	login := func(ctx context.Context, client *native.Client) (native.Credentials, error) {
 		if *device {
 			return client.LoginDevice(ctx, func(_ context.Context, auth native.DeviceAuthorization) error {
-				return displayDevice(os.Stderr, auth.VerificationURI, auth.UserCode.Value())
+				return displayDevice(os.Stderr, auth.VerificationURI.Value(), auth.UserCode.Value())
 			})
 		}
 		return client.Login(ctx, open)

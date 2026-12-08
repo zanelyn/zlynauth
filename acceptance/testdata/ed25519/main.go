@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/zanelyn/zlynauth"
@@ -41,9 +40,12 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
-		if err := client.Begin(w, r, web.LoginOptions{}); err != nil {
+		redirect, err := client.Begin(r, web.LoginOptions{})
+		if err != nil {
 			http.Error(w, "could not begin sign-in", http.StatusInternalServerError)
+			return
 		}
+		redirect.Redirect(w, r)
 	})
 	mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
 		result, err := client.Callback(w, r)
@@ -68,20 +70,25 @@ func main() {
 			log.Fatal("could not construct resource verifier")
 		}
 		mux.HandleFunc("GET /catalog/"+path, func(w http.ResponseWriter, r *http.Request) {
-			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok {
-				w.WriteHeader(http.StatusUnauthorized)
+			token, err := resource.ParseBearerHeader(r.Header.Values("Authorization"))
+			if errors.Is(err, resource.ErrMalformedAuthorization) {
+				catalogChallenge(w, http.StatusBadRequest, resource.ErrorInvalidRequest)
 				return
 			}
-			grant, err := verifier.VerifyAccessToken(r.Context(), token)
+			if token.IsZero() {
+				catalogChallenge(w, http.StatusUnauthorized, "", "catalog:read")
+				return
+			}
+			grant, err := verifier.VerifyAccessToken(r.Context(), token.Value())
 			switch {
 			case errors.Is(err, resource.ErrInvalidToken):
-				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-				w.WriteHeader(http.StatusUnauthorized)
+				catalogChallenge(w, http.StatusUnauthorized, resource.ErrorInvalidToken)
 			case err != nil:
 				w.WriteHeader(http.StatusServiceUnavailable)
-			case grant.ClientID != clientID || !grant.HasScope("catalog:read"):
+			case grant.ClientID != clientID:
 				w.WriteHeader(http.StatusForbidden)
+			case !grant.HasScope("catalog:read"):
+				catalogChallenge(w, http.StatusForbidden, resource.ErrorInsufficientScope, "catalog:read")
 			default:
 				w.WriteHeader(http.StatusOK)
 			}
@@ -95,4 +102,14 @@ func main() {
 		},
 	}
 	log.Fatal(server.ListenAndServeTLS(os.Getenv("APP_TLS_CERT"), os.Getenv("APP_TLS_KEY")))
+}
+
+func catalogChallenge(w http.ResponseWriter, status int, code string, scopes ...string) {
+	value, err := resource.BearerChallenge("", code, scopes...)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("WWW-Authenticate", value)
+	w.WriteHeader(status)
 }

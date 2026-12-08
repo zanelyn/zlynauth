@@ -102,7 +102,7 @@ func TestWebSignInReturnsVerifiedIdentity(t *testing.T) {
 	store := &sharedStore{pending: make(map[web.TransactionKey]sharedRecord)}
 	client = client.WithTransactionStore(store, "1")
 	begin := httptest.NewRecorder()
-	if err := client.Begin(begin, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://app.example/login", nil), web.LoginOptions{ReturnTo: zlynauth.NewSecret("private\xffdeep-link")}); err != nil {
+	if err := deliverLogin(client, begin, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://app.example/login", nil), web.LoginOptions{AppData: zlynauth.NewSecret("private\xffdeep-link")}); err != nil {
 		t.Fatal(err)
 	}
 	redirect := begin.Result()
@@ -165,18 +165,42 @@ func TestWebSignInReturnsVerifiedIdentity(t *testing.T) {
 			t.Fatal("invalid response issuer changed the transaction or reached the token endpoint")
 		}
 	}
-	for _, code := range []string{"bad\x00code", "bad\u00e9code", "bad\"code", "bad\\code"} {
-		malformed := url.Values{"state": {auth.Get("state")}, "iss": {server.URL}, "error": {code}}
+	for _, malformed := range []url.Values{
+		{"error": {"bad\x00code"}}, {"error": {"bad\u00e9code"}}, {"error": {"bad\"code"}}, {"error": {"bad\\code"}},
+		{"error": {"access_denied"}, "error_description": {"bad\ndetail"}},
+		{"error": {"access_denied"}, "error_uri": {"bad uri"}},
+	} {
+		malformed.Set("state", auth.Get("state"))
+		malformed.Set("iss", server.URL)
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, cfg.RedirectURI+"&"+malformed.Encode(), nil)
 		r.AddCookie(cookie)
 		w := httptest.NewRecorder()
 		if result, err := client.Callback(w, r); !errors.Is(err, web.ErrInvalidCallback) || !reflect.ValueOf(result).IsZero() ||
-			w.Header().Get("Set-Cookie") != "" || exchanges.Load() != 0 {
+			w.Header().Get("Set-Cookie") != "" || exchanges.Load() != 0 || len(store.pending) != 1 {
 			t.Fatal("malformed callback error changed the transaction or reached the token endpoint")
 		}
 	}
 	query.Set("iss", server.URL)
-	callback := httptest.NewRequestWithContext(t.Context(), http.MethodGet, cfg.RedirectURI+"&"+query.Encode(), nil)
+	query.Set("extension", "ok")
+	for _, route := range []string{
+		"/other?tenant=a%2fb&view=one&view=two&name=state",
+		"/call%62ack?tenant=a%2fb&view=one&view=two&name=state",
+		"/callback?tenant=a%2fb&view=one&view=two",
+		"/callback?tenant=changed&view=one&view=two&name=state",
+		"/callback?tenant=a%2fb&view=two&view=one&name=state",
+		"/callback?tenant=a%2fb&view=one&view=two&view=extra&name=state",
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, route+"&"+query.Encode(), nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		if result, err := client.Callback(w, r); !errors.Is(err, web.ErrInvalidCallback) || !reflect.ValueOf(result).IsZero() ||
+			w.Header().Get("Set-Cookie") != "" || exchanges.Load() != 0 || len(store.pending) != 1 {
+			t.Fatal("mismatched callback location consumed or exchanged the authorization")
+		}
+	}
+	// A reverse proxy may forward an origin-form request. The route and the
+	// decoded fixed values identify the registered callback independently of Host.
+	callback := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/callback?view=one&name=state&view=two&tenant=a%2Fb&"+query.Encode(), nil)
 	callback.AddCookie(cookie)
 	restarted, err := web.New(t.Context(), cfg)
 	if err != nil {
@@ -185,10 +209,10 @@ func TestWebSignInReturnsVerifiedIdentity(t *testing.T) {
 	restarted = restarted.WithTransactionStore(store, "1")
 	identity, err := restarted.Callback(httptest.NewRecorder(), callback)
 	want := web.Identity{Issuer: server.URL, Subject: "user-42", Name: "Ada", Email: "ada@example.org", Picture: "https://app.example/ada.jpg"}
-	if err != nil || identity.Identity != want || identity.ReturnTo.Value() != "private\xffdeep-link" {
+	if err != nil || identity.Identity != want || identity.AppData.Value() != "private\xffdeep-link" {
 		t.Fatalf("Callback returned %+v, %v; want %+v", identity, err, want)
 	}
-	if err := finish(t.Context(), client, query, cookie); !errors.Is(err, web.ErrInvalidCallback) {
+	if _, err := client.Callback(httptest.NewRecorder(), callback); !errors.Is(err, web.ErrInvalidCallback) {
 		t.Fatalf("replayed callback returned %v", err)
 	}
 	if got := exchanges.Load(); got != 1 {

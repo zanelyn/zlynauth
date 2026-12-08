@@ -56,7 +56,7 @@ func checkLogoutRequest(t *testing.T, client *web.Client, cfg web.Config, endpoi
 		options web.LogoutOptions
 		request web.LogoutRequest
 	}{opts, request}
-	checkLogoutRedaction(t, []any{result, opts, opts.State, request, &opts, &request,
+	checkWebRedaction(t, []any{result, opts, opts.State, request, &opts, &request,
 		struct{ R web.LogoutRequest }{request}, private, &private}, raw, state)
 
 	withoutHint, err := client.PrepareLogout(web.LogoutOptions{})
@@ -104,12 +104,12 @@ func checkLogoutRequest(t *testing.T, client *web.Client, cfg web.Config, endpoi
 	}
 }
 
-func checkLogoutRedaction(t *testing.T, values []any, secrets ...string) {
+func checkWebRedaction(t *testing.T, values []any, secrets ...string) {
 	t.Helper()
 	for _, v := range values {
 		var logs bytes.Buffer
 		for _, handler := range []slog.Handler{slog.NewTextHandler(&logs, nil), slog.NewJSONHandler(&logs, nil)} {
-			slog.New(handler).Info("logout", slog.Any("value", v))
+			slog.New(handler).Info("diagnostic", slog.Any("value", v))
 		}
 		encoded, err := json.Marshal(v)
 		if err != nil {
@@ -118,7 +118,7 @@ func checkLogoutRedaction(t *testing.T, values []any, secrets ...string) {
 		output := fmt.Sprintf("%v %+v %#v %s %s", v, v, v, encoded, logs.String())
 		for _, secret := range secrets {
 			if strings.Contains(output, secret) {
-				t.Fatalf("logout value %T exposed sensitive data", v)
+				t.Fatalf("web value %T exposed sensitive data", v)
 			}
 		}
 	}
@@ -158,7 +158,7 @@ func TestOfflineLogoutAfterKeyRotationAndExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &callbackIssuer{t: t, key: key, alg: zlynauth.ES256}
 		got, err := s.signIn()
-		if err != nil || got.IDTokenHint.Value() == "" {
+		if err != nil || got.IDTokenHint.IsZero() {
 			t.Fatal("callback did not issue a verified logout hint", err)
 		}
 		time.Sleep(2 * time.Hour)

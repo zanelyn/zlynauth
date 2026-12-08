@@ -40,8 +40,9 @@ type loginMetadata struct {
 // Login rejects issuers that require pushed authorization or signed request objects.
 // Malformed callbacks or callbacks with an invalid state, path or response issuer leave the attempt open.
 // The application can launch a system browser or display the URL locally. Login calls open
-// concurrently and cancels its context when the attempt ends. An opener that blocks should
-// return when its context is done. The attempt ends on cancellation or after five minutes.
+// concurrently and cancels its context when the attempt ends. Login does not wait for an
+// opener that is still running when it returns. A blocking opener must observe its context
+// to stop its own work. The attempt ends on cancellation or after five minutes.
 func (c *Client) Login(ctx context.Context, open func(context.Context, string) error) (Credentials, error) {
 	if open == nil {
 		return Credentials{}, errors.New("browser opener required")

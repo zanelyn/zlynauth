@@ -10,9 +10,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zanelyn/zlynauth"
@@ -34,6 +36,11 @@ func run() error {
 		origin.Path != "" || origin.ForceQuery || origin.RawQuery != "" || origin.Fragment != "" {
 		return errors.New("set APP_ORIGIN to the HTTPS application origin without a trailing slash")
 	}
+	issuer := os.Getenv("OIDC_ISSUER")
+	// Browser cookies are scoped by hostname regardless of the port.
+	if issuerURL, err := url.Parse(issuer); err == nil && sameHostname(origin.Hostname(), issuerURL.Hostname()) {
+		return errors.New("set APP_ORIGIN and OIDC_ISSUER to different hostnames")
+	}
 	logoutMethod := os.Getenv("OIDC_LOGOUT_METHOD")
 	switch logoutMethod {
 	case "":
@@ -46,7 +53,6 @@ func run() error {
 	if postLogoutRedirectURI != "" && postLogoutRedirectURI != origin.String()+logoutCallbackPath {
 		return errors.New("set OIDC_POST_LOGOUT_REDIRECT_URI to APP_ORIGIN followed by /logged-out")
 	}
-	issuer := os.Getenv("OIDC_ISSUER")
 	clientID := os.Getenv("OIDC_CLIENT_ID")
 	var requireSID bool
 	if setting := os.Getenv("OIDC_REQUIRE_BACKCHANNEL_LOGOUT_SESSION_ID"); setting != "" {
@@ -109,6 +115,15 @@ func run() error {
 	}
 	_ = server.ListenAndServeTLS(cert, key) //nolint:errcheck // This call always returns an error. Report a sanitized message.
 	return errors.New("could not serve the application over HTTPS, check the listen address and TLS files")
+}
+
+func sameHostname(a, b string) bool {
+	aIP, aErr := netip.ParseAddr(a)
+	bIP, bErr := netip.ParseAddr(b)
+	if aErr == nil && bErr == nil {
+		return aIP == bIP
+	}
+	return strings.EqualFold(a, b)
 }
 
 func accountMap(raw, currentIssuer string) (map[string]map[string]string, error) {

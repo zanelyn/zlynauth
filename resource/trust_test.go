@@ -526,7 +526,7 @@ func TestAccessTokenPreflightBeforeKeyLookup(t *testing.T) {
 	}
 }
 
-func TestOpaqueTokenSizeBeforeIntrospection(t *testing.T) {
+func TestBearerPreflightBeforeIntrospection(t *testing.T) {
 	t.Parallel()
 	mux, cfg := resourceIssuer(t)
 	cfg.HTTPClient = &http.Client{Transport: issuerTransport{mux}}
@@ -548,8 +548,10 @@ func TestOpaqueTokenSizeBeforeIntrospection(t *testing.T) {
 		t.Fatal(err)
 	}
 	opaque := strings.Repeat("A", 64<<10)
-	if _, err := v.VerifyAccessToken(t.Context(), opaque+"A"); !errors.Is(err, resource.ErrInvalidToken) || calls != 0 {
-		t.Fatalf("oversized opaque token returned %v after %d requests", err, calls)
+	for _, invalid := range []string{"", "two words", "with\nnewline", "a=b", "non-ascii-é", opaque + "A"} {
+		if _, err := v.VerifyAccessToken(t.Context(), invalid); !errors.Is(err, resource.ErrInvalidToken) || calls != 0 {
+			t.Fatalf("invalid Bearer credential returned %v after %d requests", err, calls)
+		}
 	}
 	if _, err := v.VerifyAccessToken(t.Context(), opaque); err != nil || calls != 1 {
 		t.Fatalf("opaque token at limit returned %v after %d requests", err, calls)

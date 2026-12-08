@@ -2,8 +2,11 @@ package web
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zanelyn/zlynauth"
 )
@@ -11,14 +14,20 @@ import (
 // ErrLogoutUnavailable means discovery did not advertise an end-session endpoint.
 var ErrLogoutUnavailable = errors.New("provider logout unavailable")
 
+// ErrInvalidLogoutReturn identifies an invalid browser return or an unconfigured return URI.
+var ErrInvalidLogoutReturn = errors.New("invalid post-logout return")
+
+const maxLogoutStateBytes = 1024
+
 // LogoutOptions selects an optional ID token hint and opaque application state.
 type LogoutOptions struct {
 	// IDTokenHint must come from an earlier successful Callback for this issuer
 	// and client. Recover it from trusted server-side storage. Browser inputs
 	// cannot establish that a token was previously verified.
 	IDTokenHint zlynauth.Secret `json:"-"`
-	// State is optional and can carry up to 1024 bytes when a post-logout redirect
-	// is configured. The application generates it and checks it on return.
+	// State is optional UTF-8 text of up to 1024 bytes, excluding ASCII control
+	// characters. It requires a configured post-logout redirect. Encode random
+	// bytes as base64url for stable form transport and check state on return.
 	State zlynauth.Secret `json:"-"`
 }
 
@@ -91,7 +100,7 @@ func (c *Client) PrepareLogout(opts LogoutOptions) (LogoutRequest, error) {
 	if !c.SupportsProviderLogout() {
 		return LogoutRequest{}, ErrLogoutUnavailable
 	}
-	if state := opts.State.Value(); len(state) > 1024 || state != "" && c.postLogoutRedirectURI == "" {
+	if state := opts.State.Value(); state != "" && (!validLogoutState(state) || c.postLogoutRedirectURI == "") {
 		return LogoutRequest{}, errors.New("invalid post-logout state")
 	}
 	if hint := opts.IDTokenHint.Value(); hint != "" && !c.provider.MatchesLogoutHint(hint) {
@@ -101,4 +110,61 @@ func (c *Client) PrepareLogout(opts LogoutOptions) (LogoutRequest, error) {
 		endpoint: c.provider.LogoutEndpoint(), clientID: c.registration.clientID,
 		redirectURI: c.postLogoutRedirectURI, hint: opts.IDTokenHint, state: opts.State,
 	}, nil
+}
+
+// ParseLogoutReturn checks a GET to the configured PostLogoutRedirectURI.
+// It compares the escaped path and all values of each registered query key in order,
+// permitting additional parameters. An absent state yields a zero Secret and nil error.
+// A supplied state must be nonempty UTF-8 text of at most 1024 bytes, free of ASCII
+// control characters. ErrInvalidLogoutReturn accompanies a zero Secret on failure.
+// The caller routes the trusted public origin and owns browser correlation.
+// A valid navigation alone does not confirm that the provider ended its session.
+func (c *Client) ParseLogoutReturn(r *http.Request) (zlynauth.Secret, error) {
+	query, ok := registeredReturnQuery(c.postLogoutURI, r)
+	if !ok {
+		return zlynauth.Secret{}, ErrInvalidLogoutReturn
+	}
+	states := query["state"]
+	if len(states) == 0 {
+		return zlynauth.Secret{}, nil
+	}
+	if len(states) != 1 || !validLogoutState(states[0]) {
+		return zlynauth.Secret{}, ErrInvalidLogoutReturn
+	}
+	return zlynauth.NewSecret(states[0]), nil
+}
+
+func validLogoutState(value string) bool {
+	if value == "" || len(value) > maxLogoutStateBytes || !utf8.ValidString(value) {
+		return false
+	}
+	for i := range len(value) {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func registeredReturnQuery(registered *url.URL, r *http.Request) (url.Values, bool) {
+	if registered == nil || r == nil || r.URL == nil || r.Method != http.MethodGet {
+		return nil, false
+	}
+	path := registered.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if r.URL.EscapedPath() != path {
+		return nil, false
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, false
+	}
+	for name, values := range registered.Query() {
+		if !slices.Equal(query[name], values) {
+			return nil, false
+		}
+	}
+	return query, true
 }

@@ -112,7 +112,7 @@ func TestDeviceLoginThroughRefreshAndRevoke(t *testing.T) {
 		var displayed int
 		creds, err := client.LoginDevice(t.Context(), func(_ context.Context, d native.DeviceAuthorization) error {
 			displayed++
-			if d.VerificationURI != "https://verify.example/start" || d.UserCode.Value() != "ABCD-1234" ||
+			if d.VerificationURI.Value() != "https://verify.example/start" || d.UserCode.Value() != "ABCD-1234" ||
 				d.VerificationURIComplete.Value() != "https://VERIFY.example:443/go?code=ABCD-1234" || d.ExpiresAt.Sub(start) != 240*time.Second {
 				t.Error("incorrect display instructions or expiry")
 			}
@@ -141,7 +141,7 @@ func TestDeviceLoginThroughRefreshAndRevoke(t *testing.T) {
 			creds.AccessToken.Value() != "fresh-access" || creds.RefreshToken.Value() != "refresh-1" || time.Until(creds.Expiry) != 27*time.Second {
 			t.Fatalf("unexpected login result: polls %v displays %d err %v", polls, displayed, err)
 		}
-		fresh, err := client.Refresh(t.Context(), creds)
+		fresh, err := client.Refresh(t.Context(), creds, native.RefreshOptions{})
 		if err != nil || fresh.AccessToken.Value() != "new-access" || fresh.RefreshToken.Value() != "refresh-1" ||
 			time.Until(fresh.Expiry) != -2*time.Second || !slices.Equal(fresh.Scopes, []string{"books:read"}) {
 			t.Fatalf("unexpected refreshed grant: %v", err)
@@ -194,8 +194,13 @@ func TestDeviceFirstPollCountsDisplayTime(t *testing.T) {
 
 func TestDeviceLoginAcceptsOverlappingIssuerValues(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const verify = "https://verify.example/v%31/start"
-		prompt := strings.NewReplacer(devicePrivate, "1", "https://verify.example/start", verify).Replace(devicePrompt)
+		const (
+			verify   = "https://verify.example/v%31/start"
+			userCode = "  ÅBCD-1234  "
+		)
+		complete := "https://VERIFY.example:443/go?code=" + url.QueryEscape(userCode)
+		prompt := strings.NewReplacer(devicePrivate, "1", "https://verify.example/start", verify,
+			`"ABCD-1234"`, `"`+userCode+`"`, "https://VERIFY.example:443/go?code=ABCD-1234", complete).Replace(devicePrompt)
 		client := deviceClient(t, []string{"catalog:v1"}, func(r *http.Request) (*http.Response, error) {
 			switch r.URL.Path {
 			case deviceMetadata:
@@ -215,8 +220,7 @@ func TestDeviceLoginAcceptsOverlappingIssuerValues(t *testing.T) {
 		displays := 0
 		creds, err := client.LoginDevice(t.Context(), func(_ context.Context, d native.DeviceAuthorization) error {
 			displays++
-			if d.VerificationURI != verify || d.UserCode.Value() != "ABCD-1234" ||
-				d.VerificationURIComplete.Value() != "https://VERIFY.example:443/go?code=ABCD-1234" {
+			if d.VerificationURI.Value() != verify || d.UserCode.Value() != userCode || d.VerificationURIComplete.Value() != complete {
 				t.Error("display instructions differed from the issuer's fields")
 			}
 			return nil
@@ -278,7 +282,10 @@ func TestDevicePromptWithUserCodeInBaseURI(t *testing.T) {
 	_, err := client.LoginDevice(t.Context(), func(_ context.Context, d native.DeviceAuthorization) error {
 		displayed = true
 		encoded, err := json.Marshal(d)
-		if err != nil || d.VerificationURI != location || strings.Contains(string(encoded), "ABCD-1234") {
+		// fmt may bypass formatting methods when reflecting into an unexported field.
+		wrapped := struct{ prompt native.DeviceAuthorization }{d}
+		diagnostic := fmt.Sprintf("%s %+v %#v %s", d.VerificationURI, wrapped, wrapped, encoded)
+		if err != nil || d.VerificationURI.Value() != location || strings.Contains(diagnostic, "ABCD-1234") {
 			t.Error("base URI could not be displayed safely")
 		}
 		return errors.New("private-display-error")
@@ -334,6 +341,7 @@ func TestDevicePollingTerminalResponses(t *testing.T) {
 	}{
 		{"ok", 200, deviceTokens, nil},
 		{"denied", 400, `{"error":"access_denied","error_description":"` + devicePrivate + `"}`, native.ErrAccessDenied},
+		{"invalid scope", 400, `{"error":"invalid_scope"}`, native.ErrInvalidScope},
 		{"expired", 400, `{"error":"expired_token"}`, native.ErrDeviceCodeExpired},
 		{"invalid", 400, `{"error":"invalid_grant"}`, native.ErrInvalidGrant},
 		{"unknown", 400, `{"error":"private-fixture"}`, native.ErrInvalidResponse},

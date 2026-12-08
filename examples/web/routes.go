@@ -1,11 +1,12 @@
 package main
 
 import (
-	"context"
+	"encoding/json/v2"
 	"errors"
 	"html/template"
 	"log"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/zanelyn/zlynauth"
@@ -13,11 +14,12 @@ import (
 )
 
 type oidcLogin interface {
-	Begin(http.ResponseWriter, *http.Request, web.LoginOptions) error
+	Begin(*http.Request, web.LoginOptions) (web.LoginRedirect, error)
 	Callback(http.ResponseWriter, *http.Request) (web.CallbackResult, error)
-	CanSelectAccount() bool
+	CanRequestAccountSelection() bool
 	SupportsProviderLogout() bool
-	VerifyLogoutToken(context.Context, string) (web.LogoutEvent, error)
+	VerifyBackChannelLogout(*http.Request) (web.LogoutEvent, error)
+	ParseLogoutReturn(*http.Request) (zlynauth.Secret, error)
 	PrepareLogout(web.LogoutOptions) (web.LogoutRequest, error)
 }
 
@@ -54,24 +56,41 @@ func (a *application) routes() http.Handler {
 			loginPath += "/" + view
 		}
 		mux.HandleFunc("GET "+path, a.page(page.title, loginPath))
-		mux.HandleFunc("GET "+loginPath, a.begin(web.LoginOptions{ReturnTo: zlynauth.NewSecret(view)}))
+		mux.HandleFunc("GET "+loginPath, a.begin(view, false))
 	}
-	mux.HandleFunc("GET /switch-account", a.begin(web.LoginOptions{SelectAccount: true}))
+	mux.HandleFunc("GET /switch-account", a.begin("", true))
 	mux.HandleFunc("GET "+callbackPath, a.callback)
 	mux.HandleFunc("POST /logout", a.logout)
 	mux.HandleFunc("GET "+logoutCallbackPath, func(w http.ResponseWriter, r *http.Request) {
+		state, err := a.login.ParseLogoutReturn(r)
+		// This example always requests a public landing page without state.
+		if err != nil || !state.IsZero() {
+			http.Error(w, "Invalid sign-out return", http.StatusBadRequest)
+			return
+		}
 		http.Redirect(w, r, sessionChangedURL, http.StatusSeeOther)
 	})
 	browserRoutes := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		// ServeMux redirects unclean paths with their original query. Reject
+		// these requests before a redirect can carry any query parameters.
+		if (r.URL.ForceQuery || r.URL.RawQuery != "") && !canonicalPath(r.URL.Path) {
+			http.Error(w, "Invalid request path", http.StatusBadRequest)
+			return
+		}
 		if r.URL.EscapedPath() == backChannelLogoutPath {
 			a.backChannelLogout(w, r)
 			return
 		}
 		browserRoutes.ServeHTTP(w, r)
 	})
+}
+
+func canonicalPath(p string) bool {
+	clean := path.Clean(p)
+	return strings.HasPrefix(p, "/") && (p == clean || clean != "/" && p == clean+"/")
 }
 
 var homePage = template.Must(template.New("home").Parse(`<!doctype html>
@@ -115,8 +134,8 @@ func (a *application) page(title, loginPath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := a.sessions.load(readCookie(r, sessionCookie))
 		if session.account == "" {
-			if _, ok := a.browserAttempt(w, r); !ok {
-				return
+			if cookie := a.sessions.pageCookie(readCookie(r, browserCookie)); cookie != "" {
+				setCookie(w, browserCookie, cookie, 0)
 			}
 		}
 		page := struct {
@@ -125,7 +144,7 @@ func (a *application) page(title, loginPath string) http.HandlerFunc {
 			LogoutUnavailable                       bool
 		}{
 			Title: title, Account: session.account, LoginPath: loginPath, LogoutCSRF: session.logoutCSRF,
-			CanSwitch: a.login.CanSelectAccount(), CanProviderLogout: a.login.SupportsProviderLogout(),
+			CanSwitch: a.login.CanRequestAccountSelection(), CanProviderLogout: a.login.SupportsProviderLogout(),
 			Cancelled:         r.URL.Query().Get("login") == "cancelled",
 			LogoutUnavailable: r.URL.Query().Get("logout") == "unavailable",
 		}
@@ -136,38 +155,49 @@ func (a *application) page(title, loginPath string) http.HandlerFunc {
 	}
 }
 
-func (a *application) browserAttempt(w http.ResponseWriter, r *http.Request) (loginAttempt, bool) {
-	attempt, cookie, err := a.sessions.snapshot(browserKey(r), readCookie(r, sessionCookie))
+func (a *application) browserAttempt(w http.ResponseWriter, r *http.Request) (loginAttempt, string, bool) {
+	attempt, cookie, err := a.sessions.snapshot(readCookie(r, browserCookie), readCookie(r, sessionCookie))
 	if errors.Is(err, errSessionChanged) {
 		http.Error(w, "Browser binding changed. Sign out before starting a new sign-in.", http.StatusConflict)
-		return loginAttempt{}, false
+		return loginAttempt{}, "", false
 	}
 	if err != nil {
 		http.Error(w, "Sign-in capacity reached", http.StatusServiceUnavailable)
-		return loginAttempt{}, false
+		return loginAttempt{}, "", false
 	}
-	if cookie != "" {
-		setCookie(w, browserCookie, cookie, 0)
-	}
-	return attempt, true
+	return attempt, cookie, true
 }
 
-func (a *application) begin(options web.LoginOptions) http.HandlerFunc {
+func (a *application) begin(route string, selectAccount bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if options.SelectAccount && !a.login.CanSelectAccount() {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if selectAccount && !a.login.CanRequestAccountSelection() {
 			http.Error(w, "Account selection is unavailable", http.StatusBadRequest)
 			return
 		}
-		attempt := options
-		admission, ok := a.browserAttempt(w, r)
+		attempt, cookie, ok := a.browserAttempt(w, r)
 		if !ok {
 			return
 		}
-		attempt.ReturnTo = zlynauth.NewSecret(options.ReturnTo.Value() + ":" + admission.encode())
-		err := a.login.Begin(w, r, attempt)
-		switch {
-		case err == nil:
+		attempt.Route = route
+		payload, err := json.Marshal(attempt)
+		var redirect web.LoginRedirect
+		if err == nil {
+			redirect, err = a.login.Begin(r, web.LoginOptions{AppData: zlynauth.NewSecret(string(payload)), SelectAccount: selectAccount})
+		}
+		a.sessions.finishBegin(attempt.Binding, err == nil)
+		if err == nil {
+			if cookie != "" {
+				setCookie(w, browserCookie, cookie, 0)
+			}
+			redirect.Redirect(w, r)
 			return
+		}
+		switch {
 		case errors.Is(err, web.ErrAccountSelectionUnavailable):
 			http.Error(w, "Account selection is unavailable", http.StatusBadRequest)
 		case errors.Is(err, web.ErrTooManyTransactions):
@@ -214,13 +244,12 @@ func (a *application) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Only server-selected route names can select a destination after sign-in.
-	route, encoded, _ := strings.Cut(result.ReturnTo.Value(), ":")
-	admission, valid := parseAttempt(encoded)
+	admission, valid := parseAttempt(result.AppData.Value())
 	if !valid {
-		http.Error(w, "Invalid sign-in destination", http.StatusBadRequest)
+		http.Error(w, "Invalid sign-in data", http.StatusBadRequest)
 		return
 	}
-	page, ok := pages[route]
+	page, ok := pages[admission.Route]
 	if !ok {
 		http.Error(w, "Unknown sign-in destination", http.StatusBadRequest)
 		return
@@ -266,7 +295,7 @@ func (a *application) logout(w http.ResponseWriter, r *http.Request) {
 	// The application session is already gone, including if the provider request fails.
 	request, err := a.login.PrepareLogout(web.LogoutOptions{IDTokenHint: hint})
 	if err != nil {
-		http.Redirect(w, r, "/?logout=unavailable#session-changed", http.StatusSeeOther)
+		http.Redirect(w, r, "/?logout=unavailable"+sessionChangedFragment, http.StatusSeeOther)
 		return
 	}
 	if a.logoutMethod == http.MethodPost {

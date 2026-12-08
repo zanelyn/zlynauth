@@ -267,7 +267,7 @@ func TestTrustedIssuerExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.RequiresResponseIssuer() || !c.CanSelectAccount() {
+	if !c.RequiresResponseIssuer() || !c.CanRequestAccountSelection() {
 		t.Fatal("incorrect discovery handling for response issuer or omitted prompt metadata")
 	}
 	challenge := oauth2.S256ChallengeFromVerifier("verifier")
@@ -435,7 +435,7 @@ func TestAccountSelectionMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.CanSelectAccount() != tc.want {
+			if c.CanRequestAccountSelection() != tc.want {
 				t.Fatal("incorrect account selection capability")
 			}
 		})

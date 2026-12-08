@@ -56,7 +56,7 @@ func TestRefreshPreservesOrReplacesToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			creds, err := c.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("previous")})
+			creds, err := c.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("previous")}, native.RefreshOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +91,7 @@ func TestRefreshAcceptsImmediateExpiry(t *testing.T) {
 		}
 	}, nil)
 	start := time.Now()
-	creds, err := client.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("previous")})
+	creds, err := client.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("previous")}, native.RefreshOptions{})
 	if err != nil || creds.AccessToken.Value() != "access" || creds.RefreshToken.Value() != "rotated" || creds.Expiry.Before(start) || creds.Expiry.After(time.Now()) {
 		t.Fatalf("immediate expiry grant: expiry %v, err %v", creds.Expiry, err)
 	}
@@ -114,8 +114,8 @@ func TestRefreshRejectsMalformedReplacementAndExpiry(t *testing.T) {
 				}
 			}, nil)
 			old := native.Credentials{RefreshToken: zlynauth.NewSecret("previous")}
-			creds, err := client.Refresh(t.Context(), old)
-			if !errors.Is(err, native.ErrInvalidResponse) || creds.AccessToken.Value() != "" || creds.RefreshToken.Value() != "" || !creds.Expiry.IsZero() {
+			creds, err := client.Refresh(t.Context(), old, native.RefreshOptions{})
+			if !errors.Is(err, native.ErrInvalidResponse) || !creds.AccessToken.IsZero() || !creds.RefreshToken.IsZero() || !creds.Expiry.IsZero() {
 				t.Fatalf("refresh returned %v, want ErrInvalidResponse with no credentials", err)
 			}
 		})
@@ -224,7 +224,7 @@ func TestLoginAndTokenFailuresExcludeUntrustedDetails(t *testing.T) {
 	if !opened.Load() || err == nil || strings.Contains(err.Error(), "private") {
 		t.Fatal("unsafe or missing browser error")
 	}
-	_, err = c.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("private-refresh")})
+	_, err = c.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("private-refresh")}, native.RefreshOptions{})
 	if tokenRequests.Load() != 1 || err == nil || strings.Contains(err.Error(), "private") {
 		t.Fatal("unsafe or missing token error")
 	}

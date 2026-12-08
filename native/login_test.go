@@ -93,6 +93,8 @@ func TestDiscoveryRejectsMismatchedMetadata(t *testing.T) {
 		{"out-of-range authorization port", "login", "authorization_endpoint", `"https://issuer.example:65536/authorize"`},
 		{"wrong-case authorization endpoint", "login", "Authorization_endpoint", `"ISSUER/authorize"`},
 		{"reserved authorization parameter", "login", "authorization_endpoint", `"ISSUER/authorize?%72esource=other"`},
+		{"fixed request object", "login", "authorization_endpoint", `"ISSUER/authorize?tenant=one&request=fixed"`},
+		{"fixed request URI", "login", "authorization_endpoint", `"ISSUER/authorize?tenant=one&%72equest_uri="`},
 		{"unsupported response mode", "login", "response_modes_supported", `["form_post"]`},
 		{"missing response types", "login", "response_types_supported", ""},
 		{"unsupported response type", "login", "response_types_supported", `["token"]`},
@@ -172,7 +174,7 @@ func TestDiscoveryRejectsMismatchedMetadata(t *testing.T) {
 			case "revoke":
 				err = client.Revoke(t.Context(), Credentials{AccessToken: zlynauth.NewSecret("test")})
 			case "refresh":
-				_, err = client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("test")})
+				_, err = client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("test")}, RefreshOptions{})
 			}
 			if !errors.Is(err, ErrInvalidResponse) {
 				t.Fatalf("%s returned %v, want ErrInvalidResponse", tc.operation, err)
@@ -320,8 +322,12 @@ func TestLoginPreservesAttemptAfterMalformedCallbackError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	creds, err := client.Login(ctx, func(ctx context.Context, location string) error {
-		for _, code := range []string{"bad\x00code", "bad\u00e9code", "bad\"code", "bad\\code"} {
-			if err := sendLoginCallback(ctx, location, url.Values{"error": {code}}, http.StatusBadRequest); err != nil {
+		for _, malformed := range []url.Values{
+			{"error": {"bad\x00code"}}, {"error": {"bad\u00e9code"}}, {"error": {"bad\"code"}}, {"error": {"bad\\code"}},
+			{"error": {"access_denied"}, "error_description": {"bad\ndetail"}},
+			{"error": {"access_denied"}, "error_uri": {"bad uri"}},
+		} {
+			if err := sendLoginCallback(ctx, location, malformed, http.StatusBadRequest); err != nil {
 				return err
 			}
 		}
@@ -437,7 +443,7 @@ func TestNativeCallerAndHTTPDeadlines(t *testing.T) {
 				old := Credentials{RefreshToken: zlynauth.NewSecret("fixture")}
 				switch op.name {
 				case "refresh":
-					_, err = c.Refresh(ctx, old)
+					_, err = c.Refresh(ctx, old, RefreshOptions{})
 				case "revoke":
 					err = c.Revoke(ctx, old)
 				default:

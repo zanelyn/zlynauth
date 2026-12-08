@@ -21,14 +21,12 @@ import (
 const deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 
 // DeviceAuthorization contains the instructions for a single device login.
-// Display VerificationURI and UserCode to the person authorizing the device.
+// Read VerificationURI.Value() and UserCode.Value() when displaying them to the person authorizing the device.
 // VerificationURIComplete is optional and shares the verification URI's origin.
 // ExpiresAt is the local expiry of the device code and the only JSON-encoded field.
-// Avoid formatting an outer struct containing DeviceAuthorization with fmt %#v,
-// which can traverse unexported fields and print VerificationURI directly.
 // The zero value is unusable.
 type DeviceAuthorization struct {
-	VerificationURI         string          `json:"-"`
+	VerificationURI         zlynauth.Secret `json:"-"`
 	UserCode                zlynauth.Secret `json:"-"`
 	VerificationURIComplete zlynauth.Secret `json:"-"`
 	ExpiresAt               time.Time
@@ -79,9 +77,12 @@ func (g deviceGrant) remaining() time.Duration { return g.lifetime - time.Since(
 
 // LoginDevice obtains resource-bound credentials through the issuer's advertised device grant.
 // The issuer must advertise public token endpoint authentication (none).
+// LoginDevice returns ErrInvalidResponse before display or polling when the codes match
+// or the user code contains ASCII control characters or invalid UTF-8.
 // It calls display once before polling. The first polling interval starts on receipt of the device
 // authorization response. Time spent displaying the instructions counts toward that interval. The callback
-// should return promptly on cancellation. Its context lasts until the caller cancels,
+// must observe its context to stop its own work. LoginDevice can return on cancellation or
+// expiry while display is still running. Its context lasts until the caller cancels,
 // the grant expires, or LoginDevice returns. A display error stops the attempt.
 // ErrDeviceAuthorizationUnavailable allows the application to offer another login method.
 func (c *Client) LoginDevice(ctx context.Context, display func(context.Context, DeviceAuthorization) error) (Credentials, error) {
@@ -154,7 +155,10 @@ func parseDeviceGrant(data []byte, start, received time.Time) (deviceGrant, erro
 		URI        jsontext.Value `json:"error_uri"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil || wire.Error != nil || wire.Detail != nil || wire.URI != nil ||
-		strings.TrimSpace(wire.DeviceCode) == "" || strings.TrimSpace(wire.UserCode) == "" {
+		strings.TrimSpace(wire.DeviceCode) == "" || strings.TrimSpace(wire.UserCode) == "" || wire.DeviceCode == wire.UserCode {
+		return deviceGrant{}, ErrInvalidResponse
+	}
+	if strings.ContainsFunc(wire.UserCode, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		return deviceGrant{}, ErrInvalidResponse
 	}
 	verify := verificationURL(wire.Verify)
@@ -170,7 +174,7 @@ func parseDeviceGrant(data []byte, start, received time.Time) (deviceGrant, erro
 		return deviceGrant{}, ErrInvalidResponse
 	}
 	prompt := DeviceAuthorization{
-		VerificationURI: wire.Verify, UserCode: zlynauth.NewSecret(wire.UserCode), ExpiresAt: start.Add(lifetime),
+		VerificationURI: zlynauth.NewSecret(wire.Verify), UserCode: zlynauth.NewSecret(wire.UserCode), ExpiresAt: start.Add(lifetime),
 	}
 	if wire.Complete != nil {
 		var raw string
@@ -234,6 +238,8 @@ func deviceError(status int, code string) error {
 		return ErrAccessDenied
 	case "expired_token":
 		return ErrDeviceCodeExpired
+	case "invalid_scope":
+		return ErrInvalidScope
 	case "invalid_grant":
 		return ErrInvalidGrant
 	case "server_error", "temporarily_unavailable":

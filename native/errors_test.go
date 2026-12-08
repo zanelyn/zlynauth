@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/zanelyn/zlynauth"
@@ -24,11 +25,36 @@ func TestMissingRefreshTokenReturnsLocalError(t *testing.T) {
 		requests++
 		return nil, errors.New("unexpected issuer request")
 	})
-	creds, err := client.Refresh(t.Context(), native.Credentials{AccessToken: zlynauth.NewSecret("access")})
+	creds, err := client.Refresh(t.Context(), native.Credentials{AccessToken: zlynauth.NewSecret("access")}, native.RefreshOptions{})
 	if err == nil || errors.Is(err, native.ErrInvalidGrant) || errors.Is(err, native.ErrInvalidResponse) ||
-		errors.Is(err, native.ErrIssuerUnavailable) || requests != 0 || creds.AccessToken.Value() != "" ||
-		creds.RefreshToken.Value() != "" || !creds.Expiry.IsZero() || creds.Scopes != nil {
+		errors.Is(err, native.ErrIssuerUnavailable) || requests != 0 || !creds.AccessToken.IsZero() ||
+		!creds.RefreshToken.IsZero() || !creds.Expiry.IsZero() || creds.Scopes != nil {
 		t.Fatalf("Refresh with missing refresh token returned %v after %d requests", err, requests)
+	}
+}
+
+func TestInvalidRefreshScopeMakesNoRequest(t *testing.T) {
+	client := deviceClient(t, nil, func(*http.Request) (*http.Response, error) {
+		t.Fatal("contacted issuer for an invalid scope")
+		return nil, nil
+	})
+	for _, tc := range []struct {
+		name              string
+		stored, requested []string
+		omit              bool
+	}{
+		{"stored", []string{"invalid scope"}, nil, false},
+		{"requested", []string{"read"}, []string{"invalid scope"}, false},
+		{"explicit and omitted", []string{"read"}, []string{"read"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := native.Credentials{RefreshToken: zlynauth.NewSecret("refresh"), Scopes: tc.stored}
+			got, err := client.Refresh(t.Context(), old, native.RefreshOptions{Scopes: tc.requested, OmitScope: tc.omit})
+			if err == nil || errors.Is(err, native.ErrInvalidScope) || errors.Is(err, native.ErrInvalidGrant) ||
+				!got.AccessToken.IsZero() || !got.RefreshToken.IsZero() {
+				t.Fatalf("expected local scope validation failure, got %v", err)
+			}
+		})
 	}
 }
 
@@ -81,6 +107,12 @@ func TestRefreshErrorCategories(t *testing.T) {
 		want        error
 	}{
 		{"rejected grant", 400, "application/json; charset=UTF-8", rejected, native.ErrInvalidGrant},
+		{"malformed grant rejection detail", 400, "application/json", `{"error":"invalid_grant","error_description":"private\ntext"}`, native.ErrInvalidResponse},
+		{"malformed grant rejection URI", 400, "application/json", `{"error":"invalid_grant","error_uri":"private?q=%ZZ"}`, native.ErrInvalidResponse},
+		{"rejected scopes", 400, "application/json", `{"error":"invalid_scope","error_description":"private-provider-detail"}`, native.ErrInvalidScope},
+		{"rejected scopes with invalid media type", 400, "text/plain", `{"error":"invalid_scope"}`, native.ErrInvalidResponse},
+		{"rejected scopes with wrong status", 401, "application/json", `{"error":"invalid_scope"}`, native.ErrInvalidResponse},
+		{"rejected scopes mixed with a token", 400, "application/json", `{"error":"invalid_scope","access_token":"private-token"}`, native.ErrInvalidResponse},
 		{"plain text", 400, "text/plain", rejected, native.ErrInvalidResponse},
 		{"wrong status", 401, "application/json", rejected, native.ErrInvalidResponse},
 		{"unknown error", 400, "application/json", `{"error":"private-code"}`, native.ErrInvalidResponse},
@@ -107,9 +139,13 @@ func TestRefreshErrorCategories(t *testing.T) {
 					t.Error("failed writing fixture response")
 				}
 			}, nil)
-			credentials, err := client.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("private-refresh")})
-			if !errors.Is(err, tt.want) || credentials.AccessToken.Value() != "" || credentials.RefreshToken.Value() != "" {
+			credentials, err := client.Refresh(t.Context(), native.Credentials{RefreshToken: zlynauth.NewSecret("private-refresh")}, native.RefreshOptions{})
+			if !errors.Is(err, tt.want) || !credentials.AccessToken.IsZero() || !credentials.RefreshToken.IsZero() {
 				t.Fatalf("refresh returned %v, want %v and empty credentials", err, tt.want)
+			}
+			if errors.Is(err, native.ErrInvalidGrant) != errors.Is(tt.want, native.ErrInvalidGrant) ||
+				errors.Is(err, native.ErrInvalidScope) != errors.Is(tt.want, native.ErrInvalidScope) {
+				t.Fatal("refresh confused a rejected grant with a scope rejection")
 			}
 			if requests.Load() != 1 || strings.Contains(fmt.Sprintf("%v %#v", err, err), "private") {
 				t.Fatal("refresh replayed a request or exposed provider details")
@@ -131,7 +167,7 @@ func TestRefreshPreservesCancellationAndHTTPTimeout(t *testing.T) {
 				<-r.Context().Done()
 			}, nil)
 			old := native.Credentials{RefreshToken: zlynauth.NewSecret("refresh")}
-			if _, err := client.Refresh(ctx, old); !errors.Is(err, context.Canceled) || errors.Is(err, native.ErrIssuerUnavailable) {
+			if _, err := client.Refresh(ctx, old, native.RefreshOptions{}); !errors.Is(err, context.Canceled) || errors.Is(err, native.ErrIssuerUnavailable) {
 				t.Fatalf("refresh returned %v after cancellation", err)
 			}
 
@@ -141,47 +177,91 @@ func TestRefreshPreservesCancellationAndHTTPTimeout(t *testing.T) {
 				}
 				<-r.Context().Done()
 			}, func(c *http.Client) { c.Timeout = 250 * time.Millisecond })
-			if _, err := client.Refresh(t.Context(), old); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, native.ErrIssuerUnavailable) {
+			if _, err := client.Refresh(t.Context(), old, native.RefreshOptions{}); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, native.ErrIssuerUnavailable) {
 				t.Fatalf("refresh returned %v after HTTP timeout", err)
 			}
 		})
 	}
 }
 
-type cancelOnCloseBody struct {
+type grantResponseBody struct {
 	io.Reader
-	cancel context.CancelFunc
+	close func() error
 }
 
-func (b cancelOnCloseBody) Close() error {
-	b.cancel()
-	return nil
-}
+func (b grantResponseBody) Close() error { return b.close() }
 
-func TestUnavailableStatusPreservesCancellationDuringBodyClose(t *testing.T) {
+func TestRefreshResponseCloseError(t *testing.T) {
+	const success = `{"access_token":"issued","token_type":"Bearer","refresh_token":"rotated"}`
+	const rejected = `{"error":"invalid_grant"}`
 	for _, tc := range []struct {
-		name string
-		path string
-		call func(context.Context, *native.Client) error
+		name, body string
+		status     int
+		readErr    error
+		short      bool
+		want       error
 	}{
-		{
-			name: "refresh",
-			path: "/token",
-			call: func(ctx context.Context, c *native.Client) error {
-				creds, err := c.Refresh(ctx, native.Credentials{RefreshToken: zlynauth.NewSecret("refresh")})
-				if creds.AccessToken.Value() != "" || creds.RefreshToken.Value() != "" {
-					t.Fatal("canceled refresh returned credentials")
+		{"issued", success, 200, nil, false, nil},
+		{"rejected", rejected, 400, nil, false, native.ErrInvalidGrant},
+		{"interrupted grant", success, 200, io.ErrUnexpectedEOF, false, native.ErrIssuerUnavailable},
+		{"short rejection", rejected, 400, nil, true, native.ErrIssuerUnavailable},
+		{"invalid JSON", `{"error":"invalid_grant"`, 400, nil, false, native.ErrInvalidResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closes := 0
+			client := deviceClient(t, nil, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == deviceMetadata {
+					return deviceReply(http.StatusOK, deviceDocument)
 				}
-				return err
-			},
-		},
-		{
-			name: "revoke",
-			path: "/revoke",
-			call: func(ctx context.Context, c *native.Client) error {
-				return c.Revoke(ctx, native.Credentials{AccessToken: zlynauth.NewSecret("access")})
-			},
-		},
+				if r.URL.Path != "/token" {
+					t.Fatalf("unexpected path %s", r.URL.Path)
+				}
+				var reader io.Reader = strings.NewReader(tc.body)
+				if tc.readErr != nil {
+					reader = io.MultiReader(reader, iotest.ErrReader(tc.readErr))
+				}
+				length := int64(len(tc.body))
+				if tc.short {
+					length++
+				}
+				return &http.Response{
+					StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}},
+					ContentLength: length,
+					Body: grantResponseBody{reader, func() error {
+						closes++
+						return errors.New("private cleanup error")
+					}},
+					Request: r,
+				}, nil
+			})
+			old := native.Credentials{RefreshToken: zlynauth.NewSecret("original")}
+			got, err := client.Refresh(t.Context(), old, native.RefreshOptions{})
+			if closes != 1 || !errors.Is(err, tc.want) {
+				t.Fatalf("closes = %d, refresh error = %v, want %v", closes, err, tc.want)
+			}
+			if tc.want == nil {
+				if got.AccessToken.Value() != "issued" || got.RefreshToken.Value() != "rotated" {
+					t.Fatal("lost issued credentials after a close error")
+				}
+			} else if !got.AccessToken.IsZero() || !got.RefreshToken.IsZero() || strings.Contains(err.Error(), "private") {
+				t.Fatal("failed refresh returned credentials or private transport details")
+			}
+		})
+	}
+}
+
+func TestIssuerResponseDuringBodyCloseCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+		status           int
+		want             error
+	}{
+		{"refresh successful", "/token", `{"access_token":"access","token_type":"Bearer","refresh_token":"rotated"}`, http.StatusOK, nil},
+		{"refresh rejected", "/token", `{"error":"invalid_grant"}`, http.StatusBadRequest, native.ErrInvalidGrant},
+		{"refresh unavailable", "/token", "", http.StatusServiceUnavailable, context.Canceled},
+		{"revoke successful", "/revoke", "", http.StatusOK, nil},
+		{"revoke rejected", "/revoke", "", http.StatusBadRequest, native.ErrInvalidResponse},
+		{"revoke unavailable", "/revoke", "", http.StatusServiceUnavailable, context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -194,14 +274,32 @@ func TestUnavailableStatusPreservesCancellationDuringBodyClose(t *testing.T) {
 					t.Fatalf("unexpected request path %q", r.URL.Path)
 				}
 				return &http.Response{
-					StatusCode: http.StatusServiceUnavailable,
+					StatusCode: tc.status,
 					Header:     http.Header{"Content-Type": {"application/json"}},
-					Body:       cancelOnCloseBody{Reader: strings.NewReader(""), cancel: cancel},
-					Request:    r,
+					Body: grantResponseBody{strings.NewReader(tc.body), func() error {
+						cancel()
+						return nil
+					}},
+					Request: r,
 				}, nil
 			})
-			if err := tc.call(ctx, client); !errors.Is(err, context.Canceled) || errors.Is(err, native.ErrIssuerUnavailable) {
-				t.Fatalf("%s returned %v after cancellation during Body.Close", tc.name, err)
+			old := native.Credentials{RefreshToken: zlynauth.NewSecret("refresh")}
+			var err error
+			if tc.path == "/token" {
+				var updated native.Credentials
+				updated, err = client.Refresh(ctx, old, native.RefreshOptions{})
+				if tc.want == nil {
+					if updated.AccessToken.Value() != "access" || updated.RefreshToken.Value() != "rotated" {
+						t.Fatal("lost issued credentials when closing the response")
+					}
+				} else if !updated.AccessToken.IsZero() || !updated.RefreshToken.IsZero() {
+					t.Fatal("unsuccessful refresh returned credentials")
+				}
+			} else {
+				err = client.Revoke(ctx, old)
+			}
+			if ctx.Err() != context.Canceled || !errors.Is(err, tc.want) || errors.Is(err, native.ErrIssuerUnavailable) {
+				t.Fatalf("got %v after cancellation during Body.Close, want %v", err, tc.want)
 			}
 		})
 	}

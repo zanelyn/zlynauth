@@ -37,6 +37,7 @@ func Document(client *http.Client, req *http.Request, extraMediaTypes ...string)
 
 // GrantResponse reads an OAuth grant JSON body on HTTP 200, 400 or 401.
 // A successful response must have the application/json media type.
+// After a complete 200 or 400 body, a close error leaves protocol validation to the caller.
 // Other HTTP statuses are returned without their bodies.
 func GrantResponse(client *http.Client, req *http.Request) ([]byte, int, error) {
 	body, status, _, err := readResponse(client, req, true, nil)
@@ -99,10 +100,10 @@ func GrantErrorCode(status int, data []byte) string {
 		Complete    jsontext.Value `json:"verification_uri_complete"`
 		Interval    jsontext.Value `json:"interval"`
 	}
-	if json.Unmarshal(data, &failure) != nil || !validErrorCode(failure.Code) || failure.Access != nil || failure.Refresh != nil || failure.IDToken != nil ||
+	if json.Unmarshal(data, &failure) != nil || !validErrorText(failure.Code) || failure.Access != nil || failure.Refresh != nil || failure.IDToken != nil ||
 		failure.TokenType != nil || failure.ExpiresIn != nil || failure.Scope != nil ||
 		failure.DeviceCode != nil || failure.UserCode != nil || failure.Verify != nil || failure.Complete != nil || failure.Interval != nil ||
-		failure.Description != nil && failure.Description.Kind() != '"' || failure.URI != nil && failure.URI.Kind() != '"' {
+		!validOptionalErrorField(failure.Description, validErrorText) || !validOptionalErrorField(failure.URI, validURIReference) {
 		return ""
 	}
 	// Only explicit client authentication failure has meaning on HTTP 401.
@@ -110,6 +111,14 @@ func GrantErrorCode(status int, data []byte) string {
 		return ""
 	}
 	return failure.Code
+}
+
+func validOptionalErrorField(raw jsontext.Value, valid func(string) bool) bool {
+	if raw == nil {
+		return true
+	}
+	var value string
+	return raw.Kind() == '"' && json.Unmarshal(raw, &value) == nil && valid(value)
 }
 
 func readResponse(client *http.Client, req *http.Request, readGrantError bool, extraMediaTypes []string) (_ []byte, status int, _ http.Header, result error) {
@@ -125,8 +134,9 @@ func readResponse(client *http.Client, req *http.Request, readGrantError bool, e
 		}
 		return nil, 0, nil, sanitizedReadError(req.Context(), err)
 	}
+	var completeGrantBody bool
 	defer func() {
-		if err := resp.Body.Close(); err != nil && result == nil {
+		if err := resp.Body.Close(); err != nil && result == nil && !completeGrantBody {
 			result = sanitizedReadError(req.Context(), err)
 		}
 	}()
@@ -144,6 +154,12 @@ func readResponse(client *http.Client, req *http.Request, readGrantError bool, e
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, status, resp.Header, sanitizedReadError(req.Context(), err)
+	}
+	if readGrantError && (status == http.StatusOK || status == http.StatusBadRequest) {
+		if int64(len(data)) < resp.ContentLength {
+			return nil, status, resp.Header, sanitizedReadError(req.Context(), io.ErrUnexpectedEOF)
+		}
+		completeGrantBody = true
 	}
 	return data, status, resp.Header, nil
 }

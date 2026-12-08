@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync"
 
 	"github.com/zanelyn/zlynauth"
 	"github.com/zanelyn/zlynauth/internal/oauthhttp"
@@ -13,11 +14,13 @@ import (
 )
 
 // Config identifies one confidential Web client and its trusted OpenID Provider.
+// The client requests optional UserInfo only when discovery advertises an endpoint
+// and the registration requests more than one scope.
 type Config struct {
 	Issuer       string // Exact HTTPS issuer identifier from the provider.
 	ClientID     string
 	ClientSecret zlynauth.Secret `json:"-"`
-	RedirectURI  string          // Exact registered HTTPS callback URL. Its fixed query must omit authorization response parameters.
+	RedirectURI  string          // Exact registered HTTPS callback URL without dot segments. Its fixed query must omit authorization response parameters.
 	AuthMethod   string          // client_secret_basic (default) or client_secret_post.
 	Scopes       []string        // A nil slice defaults to openid. Explicit scopes must include openid.
 
@@ -27,9 +30,8 @@ type Config struct {
 	// IDTokenSigningAlgorithm selects the registered ID token algorithm. The default is RS256.
 	IDTokenSigningAlgorithm zlynauth.SigningAlgorithm
 	// UserInfoSigningAlgorithm selects signed JWT UserInfo. Its zero value selects JSON.
-	// UserInfo is requested only when discovery advertises userinfo_endpoint and len(Scopes) > 1.
 	UserInfoSigningAlgorithm zlynauth.SigningAlgorithm
-	// PostLogoutRedirectURI is a fixed, pre-registered HTTPS destination after provider logout.
+	// PostLogoutRedirectURI is a fixed, pre-registered HTTPS destination without dot segments.
 	PostLogoutRedirectURI string
 	// RequireBackChannelLogoutSessionID requires advertised back-channel logout
 	// and session support at discovery, and a valid sid in both ID and Logout Tokens.
@@ -53,27 +55,27 @@ type Identity struct {
 	Picture           string
 }
 
-// MaxReturnToBytes is the maximum length in bytes of an application-selected sign-in destination.
-const MaxReturnToBytes = 1024
+// MaxAppDataBytes is the maximum length in bytes of the application data for one sign-in.
+const MaxAppDataBytes = 1024
 
-// LoginOptions selects the account prompt and the destination for this sign-in.
+// LoginOptions selects the account prompt and carries application data for one sign-in.
 // The zero value allows the provider to reuse an existing login.
 type LoginOptions struct {
-	// ReturnTo is an optional application-selected local destination or route key.
-	// Begin accepts up to MaxReturnToBytes and keeps it in the server-side transaction.
-	ReturnTo      zlynauth.Secret `json:"-"`
+	// AppData is optional opaque data kept in the server-side transaction.
+	// Begin accepts up to MaxAppDataBytes and Callback returns its bytes unchanged on success.
+	AppData       zlynauth.Secret `json:"-"`
 	SelectAccount bool            // Request the provider's account chooser.
 }
 
-// CallbackResult holds the verified identity and the exact ReturnTo supplied to Begin.
-// The application must approve the destination before redirecting the browser.
+// CallbackResult holds the verified identity and the exact AppData supplied to Begin.
+// The application interprets the data and approves any resulting redirect destination.
 // Formatting the result directly with %v, %+v or %#v, or logging it with slog,
 // omits its fields. Formatting an enclosing struct with an unexported
 // CallbackResult field can expose identity claims and SessionID.
 type CallbackResult struct {
 	// Identity is omitted from result JSON. Encode this field explicitly to share the verified claims.
 	Identity Identity        `json:"-"`
-	ReturnTo zlynauth.Secret `json:"-"`
+	AppData  zlynauth.Secret `json:"-"`
 	// SessionID is the exact sid from the verified ID token, or empty when unavailable.
 	// Scope it to the issuer and this client registration when locating sessions.
 	SessionID string `json:"-"`
@@ -105,17 +107,19 @@ var (
 	ErrProviderUnavailable = oidc.ErrProviderUnavailable
 	// ErrClientAuthenticationRejected means the token endpoint explicitly rejected the client registration.
 	ErrClientAuthenticationRejected = oidc.ErrClientAuthenticationRejected
-	// ErrReturnToTooLarge means Begin received more than MaxReturnToBytes of ReturnTo.
-	ErrReturnToTooLarge = errors.New("sign-in return destination too large")
+	// ErrAppDataTooLarge means Begin received more than MaxAppDataBytes of AppData.
+	ErrAppDataTooLarge = errors.New("sign-in application data too large")
 	// ErrInvalidCallback identifies a rejected callback or invalid sign-in result.
 	ErrInvalidCallback = errors.New("invalid sign-in callback")
 	// ErrAccessDenied means the provider declined this authorization request.
 	ErrAccessDenied = errors.New("sign-in declined")
-	// ErrAccountSelectionUnavailable means the provider cannot offer account selection.
+	// ErrAccountSelectionUnavailable means discovery excludes select_account or the
+	// provider returned account_selection_required during this attempt.
 	ErrAccountSelectionUnavailable = errors.New("account selection unavailable")
-	// ErrTooManyTransactions means the browser or client has reached its pending sign-in limit.
+	// ErrTooManyTransactions means the request carries too many pending sign-in cookies.
 	ErrTooManyTransactions = errors.New("too many pending sign-ins")
-	// ErrTransactionStoreUnavailable indicates a transaction store failure, including a store-side timeout.
+	// ErrTransactionStoreUnavailable indicates a transaction store failure, including
+	// exhausted global capacity or a store-side timeout.
 	ErrTransactionStoreUnavailable = errors.New("sign-in transaction store unavailable")
 )
 
@@ -126,6 +130,8 @@ type Client struct {
 	provider              *oidc.Provider
 	pending               *transactions
 	registration          registration
+	callbackURI           *url.URL
+	postLogoutURI         *url.URL
 	postLogoutRedirectURI string
 }
 
@@ -151,7 +157,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 	reg := registration{issuer: cfg.Issuer, clientID: cfg.ClientID, redirectURI: cfg.RedirectURI}
-	return &Client{provider: provider, pending: newTransactions(reg, nil, ""), registration: reg, postLogoutRedirectURI: cfg.PostLogoutRedirectURI}, nil
+	return &Client{provider: provider, pending: newTransactions(reg, nil, ""), registration: reg,
+		callbackURI: oauthhttp.ParseHTTPSURL(cfg.RedirectURI), postLogoutURI: oauthhttp.ParseHTTPSURL(cfg.PostLogoutRedirectURI),
+		postLogoutRedirectURI: cfg.PostLogoutRedirectURI}, nil
 }
 
 // WithTransactionStore returns a new client sharing the discovered provider and
@@ -166,54 +174,91 @@ func (c *Client) WithTransactionStore(store TransactionStore, generation string)
 	return &next
 }
 
-// CanSelectAccount reports whether the provider allows a select_account request.
+// CanRequestAccountSelection reports whether discovery permits requesting select_account.
 // When discovery omits prompt support the client can request the standard prompt.
-func (c *Client) CanSelectAccount() bool {
-	return c.provider.CanSelectAccount()
+// The provider decides which interaction it can offer.
+func (c *Client) CanRequestAccountSelection() bool {
+	return c.provider.CanRequestAccountSelection()
 }
 
-// Begin sets a per-attempt browser cookie and redirects to the provider.
-// On error it leaves the response status and body to the application.
-func (c *Client) Begin(w http.ResponseWriter, r *http.Request, options LoginOptions) error {
+// LoginRedirect carries a saved sign-in attempt for delivery to its initiating browser.
+// Its zero value does nothing. Copies share a single delivery.
+type LoginRedirect struct {
+	deliver func(http.ResponseWriter, *http.Request)
+}
+
+// Redirect sets the attempt cookie and privacy headers, then sends a 302 to the provider.
+// Call it on the initiating request before committing the response. Only the first
+// call with a writer and request writes a response, including across copies.
+func (l LoginRedirect) Redirect(w http.ResponseWriter, r *http.Request) {
+	if l.deliver != nil && w != nil && r != nil {
+		l.deliver(w, r)
+	}
+}
+
+// String omits the authorization URL and binding cookie from diagnostics.
+func (LoginRedirect) String() string { return "web.LoginRedirect" }
+
+// GoString omits the authorization URL and binding cookie from Go-syntax diagnostics.
+func (l LoginRedirect) GoString() string { return l.String() }
+
+// LogValue omits the authorization URL and binding cookie from structured logs.
+func (l LoginRedirect) LogValue() slog.Value { return slog.StringValue(l.String()) }
+
+// Begin saves an authorization attempt for a GET request and prepares its redirect.
+// On success, set any application response headers and call LoginRedirect.Redirect.
+// An undelivered attempt expires after ten minutes. Every error returns a zero redirect.
+func (c *Client) Begin(r *http.Request, options LoginOptions) (LoginRedirect, error) {
+	if r == nil || r.Method != http.MethodGet {
+		return LoginRedirect{}, errors.New("sign-in requires GET")
+	}
 	if err := r.Context().Err(); err != nil {
-		return err
+		return LoginRedirect{}, err
 	}
-	if len(options.ReturnTo.Value()) > MaxReturnToBytes {
-		return ErrReturnToTooLarge
+	if len(options.AppData.Value()) > MaxAppDataBytes {
+		return LoginRedirect{}, ErrAppDataTooLarge
 	}
-	if options.SelectAccount && !c.CanSelectAccount() {
-		return ErrAccountSelectionUnavailable
+	if options.SelectAccount && !c.CanRequestAccountSelection() {
+		return LoginRedirect{}, ErrAccountSelectionUnavailable
 	}
-	tx, err := c.pending.begin(w, r, options.ReturnTo)
+	tx, cookie, err := c.pending.begin(r, options.AppData)
 	if err != nil {
-		return err
+		return LoginRedirect{}, err
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	location := c.provider.AuthURL(tx.State, tx.Nonce.Value(), tx.Verifier.Value(), options.SelectAccount)
-	// #nosec G710 -- The authorization endpoint comes from the configured issuer's verified metadata.
-	http.Redirect(w, r, location, http.StatusFound)
-	return nil
+	var once sync.Once
+	return LoginRedirect{deliver: func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() {
+			http.SetCookie(w, cookie)
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			// #nosec G710 -- The authorization endpoint comes from the configured issuer's verified metadata.
+			http.Redirect(w, r, location, http.StatusFound)
+		})
+	}}, nil
 }
 
 // Callback verifies a GET authorization response and returns this attempt's
-// identity and ReturnTo. Every error returns a zero CallbackResult.
+// identity and AppData. Every error returns a zero CallbackResult.
 // When multiple issuers omit iss, register a distinct redirect URI for each
 // issuer and bind each exact callback route to its configured Client.
-// It checks the response parameters, issuer and request context before consuming the transaction.
+// Before consumption it checks the registered escaped path and fixed query values,
+// authorization response parameters, issuer and request context. Other query
+// parameters may carry protocol extensions. The deployment routes the public origin.
 // Cancellation observed before consumption leaves the transaction available. See
 // [TransactionStore] for cancellation during a remote commit.
 // Once the store confirms consumption, Callback clears the binding even if sign-in
-// fails. Call it before writing a response. The application creates its own session
+// fails. A nil writer returns ErrInvalidCallback before consumption.
+// Call it before writing a response. The application creates its own session
 // and chooses the next page.
 func (c *Client) Callback(w http.ResponseWriter, r *http.Request) (CallbackResult, error) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.Method != http.MethodGet {
+	if w == nil {
 		return CallbackResult{}, ErrInvalidCallback
 	}
-	params, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(params["state"]) != 1 || !oauthhttp.ValidAuthorizationResult(params) ||
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	params, ok := registeredReturnQuery(c.callbackURI, r)
+	if !ok || len(params["state"]) != 1 || !oauthhttp.ValidAuthorizationResult(params) ||
 		!oauthhttp.ValidResponseIssuer(params, c.registration.issuer, c.provider.RequiresResponseIssuer()) {
 		return CallbackResult{}, ErrInvalidCallback
 	}
@@ -237,7 +282,7 @@ func (c *Client) Callback(w http.ResponseWriter, r *http.Request) (CallbackResul
 	if err != nil {
 		return CallbackResult{}, err
 	}
-	return CallbackResult{Identity: Identity(id.Identity), ReturnTo: tx.ReturnTo, SessionID: id.SessionID, IDTokenHint: id.IDTokenHint}, nil
+	return CallbackResult{Identity: Identity(id.Identity), AppData: tx.AppData, SessionID: id.SessionID, IDTokenHint: id.IDTokenHint}, nil
 }
 
 func responseError(params url.Values) error {

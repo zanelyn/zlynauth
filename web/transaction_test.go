@@ -31,16 +31,11 @@ func transactionRequest(t *testing.T, cookies ...*http.Cookie) *http.Request {
 
 func beginTransaction(t *testing.T, store *transactions, cookies ...*http.Cookie) (loginTransaction, *http.Cookie) {
 	t.Helper()
-	w := httptest.NewRecorder()
-	tx, err := store.begin(w, transactionRequest(t, cookies...), zlynauth.NewSecret("per-tab"))
+	tx, binding, err := store.begin(transactionRequest(t, cookies...), zlynauth.NewSecret("per-tab"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindings := (&http.Response{Header: w.Header()}).Cookies()
-	if len(bindings) != 1 {
-		t.Fatalf("begin set %d cookies", len(bindings))
-	}
-	return tx, bindings[0]
+	return tx, binding
 }
 
 func TestTransactionBrowserBinding(t *testing.T) {
@@ -72,7 +67,7 @@ func TestTransactionBrowserBinding(t *testing.T) {
 		w := httptest.NewRecorder()
 		got, err := store.consume(w, transactionRequest(t, a, b), attempt.tx.State)
 		if err != nil || got.Nonce.Value() != attempt.tx.Nonce.Value() ||
-			got.Verifier.Value() != attempt.tx.Verifier.Value() || got.ReturnTo.Value() != attempt.tx.ReturnTo.Value() {
+			got.Verifier.Value() != attempt.tx.Verifier.Value() || got.AppData.Value() != attempt.tx.AppData.Value() {
 			t.Fatalf("independent transaction failed: %v", err)
 		}
 		cleared := (&http.Response{Header: w.Header()}).Cookies()
@@ -111,11 +106,8 @@ func TestTransactionBrowserLimitIsScopedToClient(t *testing.T) {
 		cookies = append(cookies, cookie)
 	}
 	w := httptest.NewRecorder()
-	if _, err := first.begin(w, transactionRequest(t, cookies...), zlynauth.Secret{}); !errors.Is(err, ErrTooManyTransactions) {
+	if _, binding, err := first.begin(transactionRequest(t, cookies...), zlynauth.Secret{}); !errors.Is(err, ErrTooManyTransactions) || binding != nil {
 		t.Fatalf("full browser returned %v", err)
-	}
-	if w.Header().Get("Set-Cookie") != "" {
-		t.Fatal("full browser received a new cookie")
 	}
 	replacement := newTransactions(registration{}, nil, "")
 	before, oldBinding := beginTransaction(t, first)
@@ -252,18 +244,18 @@ func TestTransactionExpirationAndCapacity(t *testing.T) {
 		t.Fatal("expired transaction still occupied capacity", err)
 	}
 	replacement.State[0]++
-	if err := store.Save(t.Context(), replacement, payload, expires); !errors.Is(err, ErrTooManyTransactions) {
+	if err := store.Save(t.Context(), replacement, payload, expires); !errors.Is(err, ErrTransactionStoreUnavailable) {
 		t.Fatalf("full store returned %v", err)
 	}
 }
 
 func TestCanceledBrowserRequests(t *testing.T) {
 	store := &memoryTransactions{pending: make(map[[32]byte]memoryTransaction)}
-	client := &Client{pending: newTransactions(registration{}, store, ""), provider: &oidc.Provider{}}
+	client := &Client{pending: newTransactions(registration{}, store, ""), provider: &oidc.Provider{}, callbackURI: transactionRequest(t).URL}
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(errors.New("private request cancellation detail"))
 	w := httptest.NewRecorder()
-	err := client.Begin(w, transactionRequest(t).WithContext(ctx), LoginOptions{})
+	_, err := client.Begin(transactionRequest(t).WithContext(ctx), LoginOptions{})
 	if !errors.Is(err, context.Canceled) || len(store.pending) != 0 || len(w.Header()) != 0 {
 		t.Fatalf("canceled Begin created a transaction or response, error: %v", err)
 	}
@@ -284,7 +276,7 @@ func TestCanceledBrowserRequests(t *testing.T) {
 }
 
 func TestBrowserErrorsDoNotEchoInputs(t *testing.T) {
-	client := &Client{pending: newTransactions(registration{}, nil, ""), provider: &oidc.Provider{}}
+	client := &Client{pending: newTransactions(registration{}, nil, ""), provider: &oidc.Provider{}, callbackURI: transactionRequest(t).URL}
 	const private = "private-provider-supplied-detail"
 	for _, test := range []struct {
 		responseError string

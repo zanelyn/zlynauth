@@ -17,7 +17,7 @@ const (
 
 var (
 	resourceScheme    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
-	resourcePathQuery = regexp.MustCompile(`^(?:` + nameChar + `|[:@/?])*$`)
+	uriPathQuery      = regexp.MustCompile(`^(?:` + nameChar + `|[:@/?])*$`)
 	resourceAuthority = regexp.MustCompile(`^` + userInfo + `(?:` + nameChar + `*|` + ipLiteral + `)(?::[0-9]*)?$`)
 )
 
@@ -25,9 +25,23 @@ var (
 // an opaque absolute URI and need not identify a network endpoint.
 func ValidResourceURI(raw string) bool {
 	scheme, rest, found := strings.Cut(raw, ":")
-	if !found || !resourceScheme.MatchString(scheme) {
+	return found && resourceScheme.MatchString(scheme) && validURIHierarchyAndQuery(rest)
+}
+
+// validURIReference checks absolute and relative references, including the
+// optional fragment. A colon in the first path segment introduces a scheme.
+func validURIReference(raw string) bool {
+	base, fragment, _ := strings.Cut(raw, "#")
+	if !uriPathQuery.MatchString(fragment) {
 		return false
 	}
+	if i := strings.IndexAny(base, ":/?"); i >= 0 && base[i] == ':' {
+		return ValidResourceURI(base)
+	}
+	return validURIHierarchyAndQuery(base)
+}
+
+func validURIHierarchyAndQuery(rest string) bool {
 	if authority, ok := strings.CutPrefix(rest, "//"); ok {
 		rest = ""
 		if end := strings.IndexAny(authority, "/?"); end >= 0 {
@@ -44,5 +58,5 @@ func ValidResourceURI(raw string) bool {
 			}
 		}
 	}
-	return resourcePathQuery.MatchString(rest)
+	return uriPathQuery.MatchString(rest)
 }

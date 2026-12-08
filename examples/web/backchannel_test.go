@@ -13,56 +13,24 @@ import (
 	"github.com/zanelyn/zlynauth/web"
 )
 
-func TestBackChannelLogoutForm(t *testing.T) {
-	b := newSessionBrowser()
-	var calls int
-	b.login.verifyLogout = func(raw string) (web.LogoutEvent, error) {
-		calls++
-		if raw != "signed" {
-			return web.LogoutEvent{}, errors.New("private upstream details")
-		}
-		return web.LogoutEvent{Issuer: "https://issuer.example", Subject: "unknown", JWTID: "unique", ExpiresAt: time.Now().Add(time.Hour)}, nil
+func TestBackChannelLogoutVerificationFailure(t *testing.T) {
+	b := newSessionBrowser(t)
+	b.login.verifyLogout = func(*http.Request) (web.LogoutEvent, error) {
+		return web.LogoutEvent{}, errors.New("private upstream details")
 	}
-	const form = "application/x-www-form-urlencoded"
-	for _, tc := range []struct {
-		method, media, body, query string
-		verified, ok               bool
-	}{
-		{"POST", form + "; charset=UTF-8", "extension=abc&logout_token=signed", "?logout_token=wrong", true, true},
-		{"POST", form, "logout_token=signed", "?ignored=%zz", true, true},
-		{"POST", form, "logout_token=bad", "", true, false},
-		{"POST", form, "unrelated=x", "?logout_token=signed", false, false},
-		{"POST", form, "logout_token=", "", false, false},
-		{"POST", form, "logout_token=signed&logout_token=signed", "", false, false},
-		{"POST", form, "logout_token=signed&form=%0Z", "", false, false},
-		{"POST", form, "logout_token=signed&extra=" + strings.Repeat("a", 256<<10), "", false, false},
-		{"POST", "application/json", "logout_token=signed", "", false, false},
-		{"POST", "", "logout_token=signed", "", false, false},
-		{"GET", form, "logout_token=signed", "", false, false},
-	} {
-		req := httptest.NewRequestWithContext(t.Context(), tc.method, backChannelLogoutPath+tc.query, strings.NewReader(tc.body))
-		req.Header.Set("Content-Type", tc.media)
-		req.Header.Set("Origin", "https://issuer.example")
-		req.Header.Set("Cookie", sessionCookie+"=unrelated")
-		w := httptest.NewRecorder()
-		before := calls
-		b.routes.ServeHTTP(w, req)
-		status := http.StatusBadRequest
-		if tc.ok {
-			status = http.StatusOK
-		}
-		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" ||
-			w.Header().Get("Set-Cookie") != "" || w.Body.Len() != 0 || (calls > before) != tc.verified {
-			t.Errorf("%s %s: status %d, verification %t", tc.method, tc.media, w.Code, calls > before)
-		}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, backChannelLogoutPath, strings.NewReader("logout_token=signed"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	b.routes.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || w.Header().Get("Cache-Control") != "no-store" ||
+		w.Header().Get("Set-Cookie") != "" || w.Body.Len() != 0 || len(b.app.sessions.logouts) != 0 {
+		t.Fatal("failed verification changed state or exposed diagnostics")
 	}
 }
 
 func TestBackChannelLogoutCommitAndRetry(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	const issuer = "https://issuer.example"
-	const clientID = "web-client"
-	b.app.clientID = clientID
 	login := func(sub, sid string) string {
 		t.Helper()
 		browser := &sessionBrowser{app: b.app, login: b.login, routes: b.routes}
@@ -72,8 +40,8 @@ func TestBackChannelLogoutCommitAndRetry(t *testing.T) {
 	first, second, other := login("alice", "one"), login("alice", "two"), login("bob", "one")
 	s := &b.app.sessions
 	exp := time.Now().Add(time.Hour)
-	event := web.LogoutEvent{Issuer: issuer, Subject: "alice", SessionID: "one", JWTID: "event", ExpiresAt: exp}
-	b.login.verifyLogout = func(string) (web.LogoutEvent, error) { return event, nil }
+	event := web.LogoutEvent{Issuer: issuer, ClientID: b.app.clientID, Subject: "alice", SessionID: "one", JWTID: "event", ExpiresAt: exp}
+	b.login.verifyLogout = func(*http.Request) (web.LogoutEvent, error) { return event, nil }
 	deliver := func(want int) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, backChannelLogoutPath, strings.NewReader("logout_token=verified"))
@@ -111,9 +79,9 @@ func TestBackChannelLogoutCommitAndRetry(t *testing.T) {
 	}
 	// Even with the same jti, receipts and sessions belong to one registration.
 	event.SessionID, event.JWTID = "", "subject-wide"
-	b.app.clientID = "another-client"
+	event.ClientID = "another-client"
 	deliver(http.StatusOK)
-	b.app.clientID = clientID
+	event.ClientID = b.app.clientID
 	event.Issuer = "https://other.example"
 	deliver(http.StatusOK)
 	if s.load(fresh).account == "" || s.load(second).account == "" {
@@ -132,7 +100,7 @@ func TestBackChannelLogoutCommitAndRetry(t *testing.T) {
 }
 
 func TestBackChannelLogoutFencesPendingCallbacks(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	b.login.sid = "first"
 	anon := b.begin(t, "/login", "")
 	first := issuedSession(t, b.callback(t, b.begin(t, "/login", ""), "", "alice", http.StatusSeeOther))
@@ -143,8 +111,8 @@ func TestBackChannelLogoutFencesPendingCallbacks(t *testing.T) {
 	b.callback(t, anon, first, "alice", http.StatusConflict)
 	other := &sessionBrowser{app: b.app, login: b.login, routes: b.routes}
 	sibling := issuedSession(t, other.callback(t, other.begin(t, "/login", ""), "", "alice", http.StatusSeeOther))
-	if err := b.app.sessions.applyLogout(b.app.clientID, web.LogoutEvent{
-		Issuer: b.login.identity.Issuer, Subject: "alice", SessionID: "first", JWTID: "one", ExpiresAt: time.Now().Add(time.Hour),
+	if err := b.app.sessions.applyLogout(web.LogoutEvent{
+		Issuer: b.login.identity.Issuer, ClientID: b.app.clientID, Subject: "alice", SessionID: "first", JWTID: "one", ExpiresAt: time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +126,7 @@ func TestBackChannelLogoutFencesPendingCallbacks(t *testing.T) {
 
 func TestAdmissionAfterReceiptExpiryAndHistoryEviction(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := newSessionBrowser()
+		b := newSessionBrowser(t)
 		s := &b.app.sessions
 		b.login.sid = "independent"
 		live := issuedSession(t, b.callback(t, b.begin(t, "/login", ""), "", "alice", http.StatusSeeOther))
@@ -169,8 +137,8 @@ func TestAdmissionAfterReceiptExpiryAndHistoryEviction(t *testing.T) {
 		waiting := waitingBrowser.begin(t, "/login", "")
 		recoveryBrowser := &sessionBrowser{app: b.app, login: b.login, routes: b.routes}
 		recovery := recoveryBrowser.begin(t, "/login", "stale-cookie")
-		first := web.LogoutEvent{Issuer: b.login.identity.Issuer, Subject: "alice", SessionID: "retired", JWTID: "first", ExpiresAt: time.Now().Add(time.Second)}
-		if err := s.applyLogout(b.app.clientID, first); err != nil {
+		first := web.LogoutEvent{Issuer: b.login.identity.Issuer, ClientID: b.app.clientID, Subject: "alice", SessionID: "retired", JWTID: "first", ExpiresAt: time.Now().Add(time.Second)}
+		if err := s.applyLogout(first); err != nil {
 			t.Fatal(err)
 		}
 		freshRecovery := recoveryBrowser.begin(t, "/login", "stale-cookie")
@@ -180,7 +148,7 @@ func TestAdmissionAfterReceiptExpiryAndHistoryEviction(t *testing.T) {
 		time.Sleep(time.Second)
 		second := first
 		second.JWTID, second.SessionID, second.ExpiresAt = "second", "other", time.Now().Add(time.Second)
-		if err := s.applyLogout(b.app.clientID, second); err != nil {
+		if err := s.applyLogout(second); err != nil {
 			t.Fatal(err)
 		}
 		if len(s.logouts) != 1 || len(s.expiredFences) != 1 {
@@ -198,7 +166,7 @@ func TestAdmissionAfterReceiptExpiryAndHistoryEviction(t *testing.T) {
 		time.Sleep(time.Second)
 		third := second
 		third.JWTID, third.ExpiresAt = "third", time.Now().Add(time.Minute)
-		if err := s.applyLogout(b.app.clientID, third); err != nil {
+		if err := s.applyLogout(third); err != nil {
 			t.Fatal(err)
 		}
 		if len(s.expiredFences) != maxExpiredLogoutFences || len(s.logouts) != 1 {
@@ -214,10 +182,10 @@ func TestAdmissionAfterReceiptExpiryAndHistoryEviction(t *testing.T) {
 }
 
 func TestAnonymousTabsAfterBackChannelLogout(t *testing.T) {
-	b := newSessionBrowser()
+	b := newSessionBrowser(t)
 	stale := issuedSession(t, b.callback(t, b.begin(t, "/login", ""), "", "alice", http.StatusSeeOther))
-	if err := b.app.sessions.applyLogout(b.app.clientID, web.LogoutEvent{
-		Issuer: b.login.identity.Issuer, Subject: "alice", JWTID: "first", ExpiresAt: time.Now().Add(time.Hour),
+	if err := b.app.sessions.applyLogout(web.LogoutEvent{
+		Issuer: b.login.identity.Issuer, ClientID: b.app.clientID, Subject: "alice", JWTID: "first", ExpiresAt: time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)
 	}

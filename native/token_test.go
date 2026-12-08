@@ -65,7 +65,7 @@ func TestGrantResponseBearerTokenSyntax(t *testing.T) {
 					}
 					return
 				}
-				if !errors.Is(err, ErrInvalidResponse) || creds.AccessToken.Value() != "" || creds.RefreshToken.Value() != "" || !creds.Expiry.IsZero() {
+				if !errors.Is(err, ErrInvalidResponse) || !creds.AccessToken.IsZero() || !creds.RefreshToken.IsZero() || !creds.Expiry.IsZero() {
 					t.Fatalf("got %v, want ErrInvalidResponse and zero credentials", err)
 				}
 				if strings.Contains(err.Error(), "private-access") {
@@ -79,7 +79,7 @@ func TestGrantResponseBearerTokenSyntax(t *testing.T) {
 				check(t, creds, err)
 			})
 			t.Run("refresh", func(t *testing.T) {
-				creds, err := client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("previous")})
+				creds, err := client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("previous")}, RefreshOptions{})
 				check(t, creds, err)
 			})
 		})
@@ -118,14 +118,14 @@ func TestRefreshTokenSyntax(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			creds, err := client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("previous")})
+			creds, err := client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("previous")}, RefreshOptions{})
 			if tc.valid {
 				if err != nil || creds.RefreshToken.Value() != tc.token {
 					t.Fatalf("got %v, want valid refresh token", err)
 				}
 				return
 			}
-			if !errors.Is(err, ErrInvalidResponse) || creds.AccessToken.Value() != "" || creds.RefreshToken.Value() != "" {
+			if !errors.Is(err, ErrInvalidResponse) || !creds.AccessToken.IsZero() || !creds.RefreshToken.IsZero() {
 				t.Fatalf("got %v, want ErrInvalidResponse and zero credentials", err)
 			}
 		})

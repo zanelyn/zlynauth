@@ -2,14 +2,17 @@
 
 ## Independent Go consumers
 
-To test a committed checkout before publication, run `python acceptance/consumer.py --revision HEAD`. The runner archives the module and its examples from the same Git object in a temporary clone. Only versioned Git attributes apply, including when the source is a linked worktree. The runner serves the module zip from a temporary file proxy and verifies all three example roles with a separate module cache. Public dependencies use the configured Go proxy. Run the Python acceptance commands with assertions enabled.
+Run the Python commands from the repository root with assertions enabled. The runner builds and tests the Web, Native and Resource examples with `GOWORK=off`, removes their local replacements and runs `go mod verify`. Each online run uses a fresh temporary module cache.
 
-Run `python acceptance/consumer.py v0.2.0` to verify the first public release. Each online run starts with an empty temporary module cache. All three consumers run `go mod verify`, build and test with `GOWORK=off`, and print the module checksum.
+| When | Command | What it verifies |
+| --- | --- | --- |
+| Before publication, for a candidate commit or CI build | `python acceptance/consumer.py --revision <commit>` | The SDK and all three example modules come from that same Git object. The runner serves the SDK through a temporary file proxy under a synthetic version and prints its checksum. |
+| Before committing working-tree changes | `python acceptance/consumer.py --revision <tree>` | Supply a Git tree object containing the intended edits and new files. `HEAD` alone selects the last commit. |
+| After v0.3.0 is published | `python acceptance/consumer.py v0.3.0` | Run **from a checkout of the v0.3.0 tag**. The runner takes the examples from that checkout and fetches the exact module version from the consumer's proxy. |
 
-1. Before release, set `GOPROXY` to the candidate proxy. It must serve the candidate and its dependencies. For an unpublished candidate, scope `GONOSUMDB=github.com/zanelyn/zlynauth` to this run. Record the checksum under the exact version you tested.
-2. After publication, run the same command with `GOPROXY` set to the single proxy your consumers will use. Use `GOSUMDB=sum.golang.org` and `GONOSUMDB=none` so the candidate exemption cannot carry over. Compare checksums for the same module path and version.
+For the post-publication check, set `GOPROXY` to the single distribution proxy used by consumers, with `GOSUMDB=sum.golang.org` and `GONOSUMDB=none`. Record the version and checksum together. Compare checksums only for the same module path and exact version. A synthetic snapshot version has its own checksum.
 
-For an offline recheck, run `python acceptance/consumer.py --offline v0.2.0` with an installed Go toolchain and a module cache already populated with that version and its dependencies. This checks the cached copy. Release availability requires the online check above. Keep example test fixtures in each module's `testdata/` directory.
+To verify a historical release, check out its corresponding tag first and run **that tag's** consumer runner and examples against its exact version. An offline recheck with `--offline <version>` requires an installed toolchain and a populated module cache. It verifies the cached module. Use the online check to establish release availability.
 
 ## Browser acceptance
 
@@ -23,7 +26,7 @@ The back-channel runner signs Alice into the Web example in two isolated browser
 
 The runner also builds the same example with its receipt capacity reduced to one using a temporary Go build overlay. It fills the store with a genuine OP notification, checks that the next notification returns 400 and preserves the target session, then retries the exact body after the first receipt expires. This check waits for the pinned OP's two-minute logout token lifetime.
 
-The device runner starts the public CLI with `--device` and a registration with no redirect URIs. A separate browser enters the displayed user code, confirms it and grants consent. The OP observes `authorization_pending` before the CLI reads four books and revokes its bearer. A second public-API consumer receives two of its three requested scopes. It uses the same opaque bearer against two introspecting catalogs to check audience enforcement, refreshes with the granted scopes, narrows to a scope that cannot read books, and revokes. The runner checks 200, 401 and 403 at the catalogs and observes `active: false` at introspection after revocation. Separate runs exercise denial at the consent screen and an unapproved grant for which the OP returns `authorization_pending` before the client reports `expired`.
+The device runner starts the public CLI with `--device` and a registration with no redirect URIs. A separate browser enters the displayed user code, confirms it and grants consent. The OP observes `authorization_pending` before the CLI reads four books and revokes its bearer. A second public-API consumer receives two of its three requested scopes. It uses the same opaque bearer against two introspecting catalogs to check audience enforcement, refreshes with the granted scopes, uses explicit `RefreshOptions.Scopes` to narrow to a scope that cannot read books, and revokes. The runner checks 200, 401 and 403 at the catalogs and observes `active: false` at introspection after revocation. Separate runs exercise denial at the consent screen and an unapproved grant for which the OP returns `authorization_pending` before the client reports `expired`.
 
 ### Run the browser checks
 
@@ -42,6 +45,6 @@ uv run --script acceptance/backchannel.py
 uv run --script acceptance/device.py
 ```
 
-Pass `--chrome` to use installed Chrome. To test an already running issuer, register the Web example's exact callback and run `uv run --script acceptance/run.py --external` with the registration in the environment. Sign in and consent on the issuer's own screen. [Web setup and external provider](https://github.com/zanelyn/zlynauth/blob/v0.2.0/examples/web/README.md)
+Pass `--chrome` to use installed Chrome. To test an already running issuer, register the Web example's exact callback and run `uv run --script acceptance/run.py --external` with the registration in the environment. Sign in and consent on the issuer's own screen. The checkout includes setup instructions in `examples/web/README.md`.
 
-To try the catalog with an already running issuer, register and run the native and resource examples using that issuer's supported token verification mode. [Native client setup](https://github.com/zanelyn/zlynauth/blob/v0.2.0/examples/native/README.md) · [Catalog setup](https://github.com/zanelyn/zlynauth/blob/v0.2.0/examples/resource/README.md)
+To try the catalog with an already running issuer, register and run the native and resource examples using that issuer's supported token verification mode. See `examples/native/README.md` and `examples/resource/README.md` in the checkout.

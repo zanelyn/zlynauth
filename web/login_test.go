@@ -2,6 +2,8 @@ package web_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +22,127 @@ import (
 )
 
 const callbackURL = "https://app.example/callback"
+
+func deliverLogin(client *web.Client, w http.ResponseWriter, r *http.Request, opts web.LoginOptions) error {
+	redirect, err := client.Begin(r, opts)
+	if err == nil {
+		redirect.Redirect(w, r)
+	}
+	return err
+}
+
+func TestPreparedLoginRedirect(t *testing.T) {
+	client, _ := discover(t, false)
+	store := &sharedStore{pending: make(map[web.TransactionKey]sharedRecord)}
+	client = client.WithTransactionStore(store, "")
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/login", nil)
+	for _, method := range []string{http.MethodHead, http.MethodPost, http.MethodPut, http.MethodOptions} {
+		r.Method = method
+		redirect, err := client.Begin(r, web.LoginOptions{})
+		if err == nil || !reflect.ValueOf(redirect).IsZero() || len(store.pending) != 0 {
+			t.Fatalf("%s started an attempt", method)
+		}
+		w := httptest.NewRecorder()
+		redirect.Redirect(w, r)
+		if len(w.Header()) != 0 || w.Body.Len() != 0 {
+			t.Fatal("zero redirect modified the response")
+		}
+	}
+	r.Method = http.MethodGet
+	redirect, err := client.Begin(r, web.LoginOptions{AppData: zlynauth.NewSecret("private-data")})
+	if err != nil || len(store.pending) != 1 {
+		t.Fatal("GET did not prepare a stored attempt", err)
+	}
+
+	var wg sync.WaitGroup
+	writers := make([]*httptest.ResponseRecorder, 8)
+	for i := range writers {
+		w := httptest.NewRecorder()
+		writers[i] = w
+		http.SetCookie(w, &http.Cookie{Name: "app", Value: "pending", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		copyOfRedirect := redirect
+		wg.Go(func() { copyOfRedirect.Redirect(w, r) })
+	}
+	wg.Wait()
+	written := 0
+	for _, w := range writers {
+		location := w.Header().Get("Location")
+		cookies := (&http.Response{Header: w.Header()}).Cookies()
+		if location == "" {
+			if w.Header().Get("Cache-Control") != "" || len(cookies) != 1 || w.Body.Len() != 0 {
+				t.Fatal("an unused response was changed")
+			}
+			continue
+		}
+		written++
+		if w.Code != http.StatusFound || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" ||
+			len(cookies) != 2 || cookies[0].Name != "app" || !strings.HasPrefix(cookies[1].Name, "__Host-") {
+			t.Fatal("redirect did not commit the application and SDK headers together")
+		}
+		u, err := url.Parse(location)
+		if err != nil || strings.Contains(location, "private-data") {
+			t.Fatal("invalid authorization URL")
+		}
+		q := u.Query()
+		checkWebRedaction(t, []any{redirect, &redirect, struct{ private web.LoginRedirect }{redirect}},
+			location, cookies[1].Value, q.Get("state"), q.Get("nonce"), q.Get("code_challenge"), "private-data")
+	}
+	if written != 1 || len(store.pending) != 1 {
+		t.Fatal("copies did not deliver the same attempt exactly once")
+	}
+}
+
+func TestPreviousTransactionNamespaceIsRetired(t *testing.T) {
+	cfg := discoveryConfig(t, false)
+	client, err := web.New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &sharedStore{pending: make(map[web.TransactionKey]sharedRecord)}
+	client = client.WithTransactionStore(store, "active")
+	fields := url.Values{"issuer": {cfg.Issuer}, "client_id": {cfg.ClientID}, "redirect_uri": {cfg.RedirectURI}, "generation": {"active"}}
+	hash := sha256.Sum256([]byte(fields.Encode()))
+	oldPrefix := "__Host-zlynauth-" + base64.RawURLEncoding.EncodeToString(hash[:]) + "-"
+	var oldCookies []*http.Cookie
+	for i := range 8 {
+		oldCookies = append(oldCookies, &http.Cookie{Name: oldPrefix + strconv.Itoa(i), Value: "old",
+			Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	}
+	query, binding := startAuthorization(t, client, oldCookies...)
+	state := query.Get("state")
+	if binding.Name == oldPrefix+state {
+		t.Fatal("old and new transactions share a browser namespace")
+	}
+	for key, record := range store.pending {
+		var data struct{ Version int }
+		if key.State == sha256.Sum256([]byte(oldPrefix+state)) || json.Unmarshal(record.data, &data) != nil || data.Version != 2 {
+			t.Fatal("new attempt uses the previous record version or store namespace")
+		}
+	}
+	old := &http.Cookie{Name: oldPrefix + state, Value: binding.Value,
+		Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
+	query = url.Values{"state": {state}, "error": {"access_denied"}}
+	if err := finish(t.Context(), client, query, old); !errors.Is(err, web.ErrInvalidCallback) || len(store.pending) != 1 {
+		t.Fatal("old cookie consumed a new attempt")
+	}
+	if err := finish(t.Context(), client, query, binding); !errors.Is(err, web.ErrAccessDenied) {
+		t.Fatal("new binding did not survive the old callback namespace", err)
+	}
+}
+
+func TestLoginCapacityErrors(t *testing.T) {
+	client, _ := discover(t, false)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/login", nil)
+	for range 4096 {
+		if _, err := client.Begin(r, web.LoginOptions{}); err != nil {
+			t.Fatal("global capacity reached too early", err)
+		}
+	}
+	redirect, err := client.Begin(r, web.LoginOptions{})
+	if !errors.Is(err, web.ErrTransactionStoreUnavailable) || errors.Is(err, web.ErrTooManyTransactions) || !reflect.ValueOf(redirect).IsZero() {
+		t.Fatal("global store capacity was not reported separately from the browser limit", err)
+	}
+}
 
 func discover(t *testing.T, responseIssuer bool) (*web.Client, string) {
 	t.Helper()
@@ -40,6 +164,7 @@ type discoveryOptions struct {
 	requiresPAR           json.RawMessage
 	requiresSignedRequest json.RawMessage
 	authorizationEndpoint string
+	prompts               json.RawMessage
 }
 
 func discoveryConfigWithOptions(t *testing.T, options discoveryOptions) web.Config {
@@ -66,11 +191,12 @@ func discoveryConfigWithOptions(t *testing.T, options discoveryOptions) web.Conf
 			ResponseIssuer        json.RawMessage `json:"authorization_response_iss_parameter_supported,omitempty"`
 			RequiresPAR           json.RawMessage `json:"require_pushed_authorization_requests,omitempty"`
 			RequiresSignedRequest json.RawMessage `json:"require_signed_request_object,omitempty"`
+			Prompts               json.RawMessage `json:"prompt_values_supported,omitempty"`
 		}{
 			Issuer: issuer, Authorize: authorization, Token: issuer + "/token", Keys: issuer + "/keys",
 			ResponseTypes: []string{"code"}, PKCE: []string{"S256"}, Algorithms: []string{"RS256"},
 			ResponseIssuer: options.responseIssuer, RequiresPAR: options.requiresPAR,
-			RequiresSignedRequest: options.requiresSignedRequest,
+			RequiresSignedRequest: options.requiresSignedRequest, Prompts: options.prompts,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(metadata); err != nil {
@@ -83,6 +209,44 @@ func discoveryConfigWithOptions(t *testing.T, options discoveryOptions) web.Conf
 	return web.Config{
 		Issuer: issuer, ClientID: "web", ClientSecret: zlynauth.NewSecret("fixture"), RedirectURI: callbackURL,
 		HTTPClient: server.Client(),
+	}
+}
+
+func TestRequestAccountSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prompts json.RawMessage
+		canAsk  bool
+	}{
+		{"omitted", nil, true},
+		{"advertised", json.RawMessage(`["login","select_account"]`), true},
+		{"excluded", json.RawMessage(`["login"]`), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := discoveryConfigWithOptions(t, discoveryOptions{prompts: tc.prompts})
+			client, err := web.New(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := &sharedStore{pending: make(map[web.TransactionKey]sharedRecord)}
+			client = client.WithTransactionStore(store, "")
+			if client.CanRequestAccountSelection() != tc.canAsk {
+				t.Fatal("prompt capability did not match discovery")
+			}
+			if !tc.canAsk {
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/login", nil)
+				redirect, err := client.Begin(r, web.LoginOptions{SelectAccount: true})
+				if !errors.Is(err, web.ErrAccountSelectionUnavailable) || !reflect.ValueOf(redirect).IsZero() || len(store.pending) != 0 {
+					t.Fatal("excluded prompt started a sign-in", err)
+				}
+				return
+			}
+			state, cookie := start(t, client)
+			q := url.Values{"state": {state}, "error": {"account_selection_required"}}
+			if err := finish(t.Context(), client, q, cookie); !errors.Is(err, web.ErrAccountSelectionUnavailable) || len(store.pending) != 0 {
+				t.Fatal("issuer did not fulfill account selection", err)
+			}
+		})
 	}
 }
 
@@ -225,6 +389,59 @@ func TestRegistrationRejectsInvalidCallbackQuery(t *testing.T) {
 	}
 }
 
+func TestRegisteredReturnPathSegments(t *testing.T) {
+	issuer := logoutIssuer(t)
+	issuer.offline = true // Invalid paths must be rejected before discovery.
+	for _, path := range []string{"/a/./b", "/..", "/a/%2e/b", "/a/%2E.", "/a/.%2e/b", "/a/%2e%2E/b", "/a%2F..%2Fb"} {
+		for _, login := range []bool{true, false} {
+			cfg := issuer.config()
+			if login {
+				cfg.RedirectURI = "https://rp.example" + path
+			} else {
+				cfg.PostLogoutRedirectURI = "https://rp.example" + path
+			}
+			if c, err := web.New(t.Context(), cfg); err == nil || c != nil {
+				t.Fatalf("accepted dot segment in registered path %q", path)
+			}
+		}
+	}
+	issuer.offline = false
+	cfg := issuer.config()
+	cfg.RedirectURI = "https://rp.example/sign%2Ein%2Fcallback"
+	cfg.PostLogoutRedirectURI = "https://rp.example/sign%2eout?file=.."
+	client, err := web.New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/login", nil)
+	w := httptest.NewRecorder()
+	if err := deliverLogin(client, w, r, web.LoginOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	location, err := url.Parse(w.Header().Get("Location"))
+	if err != nil || location.Query().Get("redirect_uri") != cfg.RedirectURI {
+		t.Fatal("registered sign-in URI spelling changed")
+	}
+	request, err := client.PrepareLogout(web.LogoutOptions{})
+	if err != nil || request.Form().Get("post_logout_redirect_uri") != cfg.PostLogoutRedirectURI {
+		t.Fatal("registered post-logout URI spelling changed")
+	}
+}
+
+func TestNilCallbackWriterPreservesAttempt(t *testing.T) {
+	client, _ := discover(t, false)
+	state, cookie := start(t, client)
+	q := url.Values{"state": {state}, "error": {"access_denied"}}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, callbackURL+"?"+q.Encode(), nil)
+	r.AddCookie(cookie)
+	if result, err := client.Callback(nil, r); !errors.Is(err, web.ErrInvalidCallback) || !reflect.ValueOf(result).IsZero() {
+		t.Fatal("nil writer did not reject the callback")
+	}
+	if err := finish(t.Context(), client, q, cookie); !errors.Is(err, web.ErrAccessDenied) {
+		t.Fatal("nil writer consumed the pending attempt", err)
+	}
+}
+
 func start(t *testing.T, client *web.Client) (string, *http.Cookie) {
 	t.Helper()
 	q, cookie := startAuthorization(t, client)
@@ -238,7 +455,7 @@ func startAuthorization(t *testing.T, client *web.Client, cookies ...*http.Cooki
 	for _, cookie := range cookies {
 		r.AddCookie(cookie)
 	}
-	err := client.Begin(w, r, web.LoginOptions{SelectAccount: true})
+	err := deliverLogin(client, w, r, web.LoginOptions{SelectAccount: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +589,7 @@ func TestSharedStoreKeepsRegistrationsSeparate(t *testing.T) {
 		}
 		other = other.WithTransactionStore(store, "")
 		w := httptest.NewRecorder()
-		if err := other.Begin(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, callbackURL, nil), web.LoginOptions{}); err != nil {
+		if err := deliverLogin(other, w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, callbackURL, nil), web.LoginOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		location, err := url.Parse(w.Header().Get("Location"))
@@ -431,12 +648,12 @@ func TestRestoredIssuerStartsWithFreshBrowserCapacity(t *testing.T) {
 		r.AddCookie(oldCookie)
 	}
 	restarted := discovered.WithTransactionStore(store, "1")
-	if err := restarted.Begin(httptest.NewRecorder(), r, web.LoginOptions{}); !errors.Is(err, web.ErrTooManyTransactions) {
+	if err := deliverLogin(restarted, httptest.NewRecorder(), r, web.LoginOptions{}); !errors.Is(err, web.ErrTooManyTransactions) {
 		t.Fatalf("same generation lost pending cookie limit: %v", err)
 	}
 	restored := discovered.WithTransactionStore(store, "3")
 	w := httptest.NewRecorder()
-	if err := restored.Begin(w, r, web.LoginOptions{}); err != nil {
+	if err := deliverLogin(restored, w, r, web.LoginOptions{}); err != nil {
 		t.Fatalf("old trust generation blocked new sign-in: %v", err)
 	}
 	q := url.Values{"state": {oldState}, "error": {"access_denied"}}
@@ -445,15 +662,15 @@ func TestRestoredIssuerStartsWithFreshBrowserCapacity(t *testing.T) {
 	}
 }
 
-func TestReturnToBound(t *testing.T) {
+func TestAppDataBound(t *testing.T) {
 	client, _ := discover(t, false)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, callbackURL, nil)
 	w := httptest.NewRecorder()
-	maximum := strings.Repeat("a", web.MaxReturnToBytes)
-	if err := client.Begin(w, r, web.LoginOptions{ReturnTo: zlynauth.NewSecret(maximum + "x")}); !errors.Is(err, web.ErrReturnToTooLarge) || len(w.Header()) != 0 || w.Body.Len() != 0 || strings.Contains(err.Error(), maximum) {
+	maximum := strings.Repeat("a", web.MaxAppDataBytes)
+	if err := deliverLogin(client, w, r, web.LoginOptions{AppData: zlynauth.NewSecret(maximum + "x")}); !errors.Is(err, web.ErrAppDataTooLarge) || len(w.Header()) != 0 || w.Body.Len() != 0 || strings.Contains(err.Error(), maximum) {
 		t.Fatal("oversized state created a response or leaked input")
 	}
-	if err := client.Begin(w, r, web.LoginOptions{ReturnTo: zlynauth.NewSecret(maximum)}); err != nil {
+	if err := deliverLogin(client, w, r, web.LoginOptions{AppData: zlynauth.NewSecret(maximum)}); err != nil {
 		t.Fatal("maximum state was rejected", err)
 	}
 }
@@ -503,7 +720,8 @@ func TestDamagedRecordConsumesOnlyItsOwnBinding(t *testing.T) {
 	for _, tc := range []struct{ name, payload string }{
 		{"invalid JSON", "private-broken-record"},
 		{"unsupported version", `{"Version":99,"Nonce":"secret","Verifier":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","RedirectURI":"https://app.example/callback"}`},
-		{"wrong redirect URI", `{"Version":1,"Nonce":"secret","Verifier":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","RedirectURI":"https://app.example/another-callback"}`},
+		{"previous version", `{"Version":1,"Nonce":"secret","Verifier":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","RedirectURI":"https://app.example/callback"}`},
+		{"wrong redirect URI", `{"Version":2,"Nonce":"secret","Verifier":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","RedirectURI":"https://app.example/another-callback"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issuer := logoutIssuer(t)
@@ -613,7 +831,7 @@ func TestUnavailableStoreSanitizesErrorsAndAllowsRetry(t *testing.T) {
 	w := httptest.NewRecorder()
 	for _, failure := range []error{errors.New(private), context.Canceled, context.DeadlineExceeded} {
 		store.fail = fmt.Errorf("%s: %w", private, failure)
-		err := client.Begin(w, request, web.LoginOptions{})
+		err := deliverLogin(client, w, request, web.LoginOptions{})
 		if !errors.Is(err, web.ErrTransactionStoreUnavailable) || strings.Contains(err.Error(), private) ||
 			errors.Is(err, failure) || len(w.Header()) != 0 || len(store.pending) != 0 {
 			t.Fatal("failed save exposed a driver error or started a sign-in")

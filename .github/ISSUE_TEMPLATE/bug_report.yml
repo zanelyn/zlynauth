@@ -24,7 +24,7 @@ body:
     attributes:
       label: Environment
       description: ZlynAuth version, Go version, OS, and OpenID Provider (if applicable)
-      placeholder: "v0.2.0, go1.27.4, linux/amd64, Keycloak 26"
+      placeholder: "v0.3.0, go1.27.4, linux/amd64, Keycloak 26"
     validations:
       required: true
   - type: textarea

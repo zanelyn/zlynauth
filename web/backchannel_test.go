@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -118,7 +119,7 @@ func TestBackChannelSessionIDAtLogin(t *testing.T) {
 			}
 		}
 	}
-	checkLogoutRedaction(t, []any{web.CallbackResult{SessionID: "private-callback-sid"}}, "private-callback-sid")
+	checkWebRedaction(t, []any{web.CallbackResult{SessionID: "private-callback-sid"}}, "private-callback-sid")
 }
 
 func TestLogoutTokenClaims(t *testing.T) {
@@ -241,7 +242,7 @@ func TestLogoutTokenSignatureAndFailureCategories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkLogoutRedaction(t, []any{got, &got, struct{ Event web.LogoutEvent }{got}}, raw, got.Subject, got.SessionID, got.JWTID)
+	checkWebRedaction(t, []any{got, &got, struct{ Event web.LogoutEvent }{got}}, raw, got.Subject, got.SessionID, got.JWTID)
 	data, err := json.Marshal(got)
 	if err != nil || string(data) != "{}" {
 		t.Fatal("event JSON included claims", err)
@@ -321,5 +322,43 @@ func TestLogoutTokenUsesRegisteredIDTokenAlgorithm(t *testing.T) {
 	raw := s.sign(logoutClaims(time.Now()), "logout")
 	if got, err := client.VerifyLogoutToken(t.Context(), raw); !errors.Is(err, web.ErrInvalidLogoutToken) || got != (web.LogoutEvent{}) {
 		t.Fatal("accepted a Logout Token using an unregistered algorithm", err)
+	}
+}
+
+type failOnReadBody struct {
+	read bool
+}
+
+func (b *failOnReadBody) Read([]byte) (int, error) {
+	b.read = true
+	return 0, errors.New("unexpected body read")
+}
+
+func (*failOnReadBody) Close() error { return nil }
+
+func TestVerifyBackChannelLogoutUnavailableDoesNotReadBody(t *testing.T) {
+	s := logoutIssuer(t)
+	s.logoutMetadata = nil
+	client, err := web.New(t.Context(), s.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := &failOnReadBody{}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/logout", body)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	got, err := client.VerifyBackChannelLogout(req)
+	if !errors.Is(err, web.ErrBackChannelLogoutUnavailable) || got != (web.LogoutEvent{}) {
+		t.Fatalf("got (%v, %v), want zero event and ErrBackChannelLogoutUnavailable", got, err)
+	}
+	if body.read {
+		t.Fatal("VerifyBackChannelLogout read request body when back-channel logout is unavailable")
+	}
+	invalid := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/logout", body)
+	got, err = client.VerifyBackChannelLogout(invalid)
+	if !errors.Is(err, web.ErrBackChannelLogoutUnavailable) || got != (web.LogoutEvent{}) {
+		t.Fatalf("invalid method got (%v, %v), want zero event and ErrBackChannelLogoutUnavailable", got, err)
+	}
+	if body.read {
+		t.Fatal("VerifyBackChannelLogout read request body on non-POST when unavailable")
 	}
 }

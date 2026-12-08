@@ -16,6 +16,7 @@ func HTTPSURL(raw string) bool {
 }
 
 // ParseHTTPSURL returns the parsed HTTPS URL, or nil for an invalid endpoint.
+// The original path and query must use RFC 3986 characters or percent-encoded octets.
 func ParseHTTPSURL(raw string) *url.URL {
 	if strings.ContainsAny(raw, "#\\") || strings.ContainsFunc(raw, unicode.IsSpace) || strings.ContainsFunc(raw, unicode.IsControl) {
 		return nil
@@ -29,7 +30,10 @@ func ParseHTTPSURL(raw string) *url.URL {
 			return nil
 		}
 	}
-	if _, err := url.PathUnescape(u.RawQuery); err != nil {
+	// EscapedPath can silently escape invalid raw characters. Inspect the input
+	// after the authority so IPv6 brackets are handled by the host parser.
+	authorityAndRest := raw[len("https://"):]
+	if i := strings.IndexAny(authorityAndRest, "/?"); i >= 0 && !uriPathQuery.MatchString(authorityAndRest[i:]) {
 		return nil
 	}
 	return u

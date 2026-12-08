@@ -16,6 +16,9 @@ func NewSecret(value string) Secret {
 	return Secret{reveal: func() string { return value }}
 }
 
+// IsZero reports whether the secret holds an empty value.
+func (s Secret) IsZero() bool { return s.reveal == nil }
+
 // Value returns the plaintext for an explicit protocol or storage operation.
 func (s Secret) Value() string {
 	if s.reveal == nil {

@@ -1,4 +1,7 @@
 // Package resource validates Bearer access tokens for an OAuth protected resource.
+// HTTP handlers can extract a redacted credential with [ParseBearerHeader],
+// pass its Value to [Verifier.VerifyAccessToken], and build challenges with [BearerChallenge].
+// The application checks the granted scopes and its local authorization policy.
 package resource
 
 import (
@@ -91,7 +94,7 @@ func (cfg Config) Validate(mode string) error {
 	if cfg.Audience != "" {
 		switch mode {
 		case JWKS:
-			if cfg.ClientID == "" && cfg.ClientSecret.Value() == "" {
+			if cfg.ClientID == "" && cfg.ClientSecret.IsZero() {
 				return nil
 			}
 		case Introspection:

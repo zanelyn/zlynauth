@@ -1,4 +1,7 @@
 // Package native implements browser and device authorization for a registered public OAuth client.
+// [Client.Login] and [Client.LoginDevice] return the granted credentials. For
+// a later [Client.Refresh], [RefreshOptions] selects the requested scopes.
+// The application owns credential storage and serializes refresh-token rotation.
 package native
 
 import (
@@ -138,6 +141,8 @@ func (c *Client) exchange(ctx context.Context, endpoint string, form url.Values,
 	}
 	if status == http.StatusBadRequest {
 		switch oauthhttp.GrantErrorCode(status, data) {
+		case "invalid_scope":
+			return Credentials{}, ErrInvalidScope
 		case "invalid_grant":
 			return Credentials{}, ErrInvalidGrant
 		case "server_error", "temporarily_unavailable":
@@ -183,23 +188,47 @@ func tokenCredentials(data []byte, requestedScopes []string, requestStart time.T
 	return Credentials{AccessToken: zlynauth.NewSecret(token.Access), RefreshToken: zlynauth.NewSecret(refresh), Expiry: expiry, Scopes: token.Scopes}, nil
 }
 
+// RefreshOptions selects the scopes for one refresh request.
+type RefreshOptions struct {
+	// Scopes must stay within the refresh token's original grant (RFC 6749 section 6).
+	// An empty slice uses the scopes on the previous credentials unless OmitScope
+	// is set. If both scope lists are empty, Refresh omits scope.
+	Scopes []string
+	// OmitScope omits the scope parameter, requesting the original grant's scope
+	// under RFC 6749 section 6. It cannot be combined with nonempty Scopes.
+	OmitScope bool
+}
+
 // Refresh exchanges a refresh token issued to this registration for this resource.
 // The issuer must advertise the refresh_token grant and public token endpoint authentication (none).
-// A missing refresh token returns a local input error and zero credentials before discovery.
+// A missing refresh token or invalid scope options return a local input error before discovery.
 // It retains the previous refresh token when the response omits a replacement.
-// When old.Scopes is nonempty, Refresh requests those scopes explicitly. An
-// empty list omits the scope parameter, including for older stored grants.
+// Refresh uses the scopes selected by opts without modifying creds. If the issuer omits scope
+// in its response, the returned credentials carry the scopes sent in this request.
 // The caller serializes rotation and replaces the stored grant only if it still
 // matches the version used for the request. ErrInvalidGrant is a definitive
-// rejection of that version. Other failures can leave rotation uncertain.
+// rejection of that version. ErrInvalidScope rejects the requested permissions. Keep
+// the stored grant on that error. An interrupted request can leave rotation uncertain.
+// After fully reading a valid HTTP 200 or 400 response, Refresh returns the
+// issued credentials or the issuer's rejection even if closing the body fails
+// or cancels the context. An incomplete body cannot establish either outcome.
 // Refresh does not retry the grant request. The HTTP transport may resend it
 // if the peer explicitly reports that it did not process the request.
-func (c *Client) Refresh(ctx context.Context, old Credentials) (Credentials, error) {
-	if old.RefreshToken.Value() == "" {
+func (c *Client) Refresh(ctx context.Context, creds Credentials, opts RefreshOptions) (Credentials, error) {
+	if creds.RefreshToken.IsZero() {
 		return Credentials{}, errors.New("missing refresh token")
 	}
-	if !oauthhttp.ValidScopes(old.Scopes) {
-		return Credentials{}, errors.New("invalid stored OAuth scope")
+	scopes := opts.Scopes
+	if opts.OmitScope && len(scopes) != 0 {
+		return Credentials{}, errors.New("cannot specify refresh scopes with OmitScope")
+	}
+	if !opts.OmitScope && len(scopes) == 0 {
+		scopes = creds.Scopes
+	}
+	// Capture the request scopes before discovery and token exchange.
+	scopes = slices.Clone(scopes)
+	if !oauthhttp.ValidScopes(scopes) {
+		return Credentials{}, errors.New("invalid refresh request scope")
 	}
 	m, err := discoverMetadata[tokenMetadata](ctx, c)
 	if err != nil {
@@ -208,35 +237,37 @@ func (c *Client) Refresh(ctx context.Context, old Credentials) (Credentials, err
 	if !m.canExchange("refresh_token") {
 		return Credentials{}, ErrInvalidResponse
 	}
-	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {old.RefreshToken.Value()}}
-	if len(old.Scopes) > 0 {
-		form.Set("scope", strings.Join(old.Scopes, " "))
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {creds.RefreshToken.Value()}}
+	if len(scopes) > 0 {
+		form.Set("scope", strings.Join(scopes, " "))
 	}
-	creds, err := c.exchange(ctx, m.Token, form, old.Scopes)
+	refreshed, err := c.exchange(ctx, m.Token, form, scopes)
 	if err != nil {
 		return Credentials{}, err
 	}
 	// RFC 6749 section 6 allows the issuer to keep the previously issued refresh
 	// token in force by omitting the optional replacement from the response.
-	if creds.RefreshToken.Value() == "" {
-		creds.RefreshToken = old.RefreshToken
+	if refreshed.RefreshToken.IsZero() {
+		refreshed.RefreshToken = creds.RefreshToken
 	}
-	return creds, nil
+	return refreshed, nil
 }
 
-// Revoke revokes a grant issued to this registration. It uses the refresh token,
-// or the access token for an access-only grant. When both tokens are empty,
-// Revoke returns nil without network I/O.
+// Revoke submits one token issued to this registration for revocation.
+// It prefers the refresh token and uses the access token when the refresh token is absent.
+// The issuer determines whether to revoke related tokens.
+// When both tokens are empty, Revoke returns nil without network I/O.
 // An advertised revocation endpoint must list public client authentication (none).
 // With a token, Revoke returns ErrRevocationUnavailable if discovery succeeds and the issuer
 // omits its revocation endpoint. A nil error with a token means the endpoint returned HTTP 200,
-// which can also mean the token was already invalid. Applications own local credential deletion.
+// which can also mean the token was already invalid. A 200 remains successful if
+// cancellation occurs during response-body close. Applications own local credential deletion.
 func (c *Client) Revoke(ctx context.Context, creds Credentials) error {
-	token, hint := creds.RefreshToken.Value(), "refresh_token"
-	if token == "" {
-		token, hint = creds.AccessToken.Value(), "access_token"
+	token, hint := creds.RefreshToken, "refresh_token"
+	if token.IsZero() {
+		token, hint = creds.AccessToken, "access_token"
 	}
-	if token == "" {
+	if token.IsZero() {
 		return nil
 	}
 	type revocationMetadata struct {
@@ -257,7 +288,7 @@ func (c *Client) Revoke(ctx context.Context, creds Credentials) error {
 		return ErrInvalidResponse
 	}
 	req, err := postRequest(ctx, endpoint, url.Values{
-		"client_id": {c.config.ClientID}, "token": {token}, "token_type_hint": {hint},
+		"client_id": {c.config.ClientID}, "token": {token.Value()}, "token_type_hint": {hint},
 	})
 	if err != nil {
 		return err

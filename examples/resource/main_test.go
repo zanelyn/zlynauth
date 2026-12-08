@@ -214,7 +214,14 @@ func TestDiscoveryStartupBudgetAllowsDelayedFallback(t *testing.T) {
 
 func TestCatalogRejectsUnroutableConfiguration(t *testing.T) {
 	t.Parallel()
-	for _, uri := range []string{"https://catalog.example/a/../b", "https://catalog.example/a//b", "https://catalog.example/books?filter=new"} {
+	for _, uri := range []string{
+		"https://catalog.example/a/../b",
+		"https://catalog.example/a/%2e/b",
+		"https://catalog.example/a/%2E%2e",
+		"https://catalog.example/a/.%2E/b",
+		"https://catalog.example/a//b",
+		"https://catalog.example/books?filter=new",
+	} {
 		meta, err := resource.NewMetadata(uri, "https://issuer.example", catalogScope)
 		if err != nil {
 			t.Fatal(err)
@@ -222,6 +229,24 @@ func TestCatalogRejectsUnroutableConfiguration(t *testing.T) {
 		if _, err := catalogRoutes(nil, meta); err == nil {
 			t.Errorf("accepted unroutable catalog URI %q", uri)
 		}
+	}
+}
+
+func TestCatalogRoutesEncodedDotInFilename(t *testing.T) {
+	t.Parallel()
+	const uri = "https://catalog.example/tenant/books%2Ejson"
+	meta, err := resource.NewMetadata(uri, "https://issuer.example", catalogScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := catalogRoutes(nil, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, uri, nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("catalog request returned HTTP %d, want 401", w.Code)
 	}
 }
 

@@ -45,7 +45,7 @@ func TestCallbackResultIdentityJSON(t *testing.T) {
 func TestCallbackAndLogoutDiagnostics(t *testing.T) {
 	result := web.CallbackResult{
 		Identity: web.Identity{Subject: "private-subject"}, SessionID: "private-session",
-		ReturnTo: zlynauth.NewSecret("private-route"), IDTokenHint: zlynauth.NewSecret("private-hint"),
+		AppData: zlynauth.NewSecret("private-route"), IDTokenHint: zlynauth.NewSecret("private-hint"),
 	}
 	event := web.LogoutEvent{Issuer: "private-issuer", Subject: "private-subject", SessionID: "private-session", JWTID: "private-jti"}
 	for _, tc := range []struct {
@@ -67,7 +67,7 @@ func TestCallbackAndLogoutDiagnostics(t *testing.T) {
 	// methods. Only the Secret fields retain their redaction in this case.
 	for _, format := range []string{"%v", "%+v", "%#v"} {
 		output := fmt.Sprintf(format, private)
-		if strings.Contains(output, result.ReturnTo.Value()) || strings.Contains(output, result.IDTokenHint.Value()) {
+		if strings.Contains(output, result.AppData.Value()) || strings.Contains(output, result.IDTokenHint.Value()) {
 			t.Fatal("formatting unexported fields exposed a secret")
 		}
 	}
@@ -84,8 +84,8 @@ func TestSignInDiagnosticsOmitCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := web.LoginOptions{ReturnTo: zlynauth.NewSecret("private-app-state")}
-	result := web.CallbackResult{ReturnTo: zlynauth.NewSecret("private-app-state"), IDTokenHint: zlynauth.NewSecret("private-hint"),
+	options := web.LoginOptions{AppData: zlynauth.NewSecret("private-app-state")}
+	result := web.CallbackResult{AppData: zlynauth.NewSecret("private-app-state"), IDTokenHint: zlynauth.NewSecret("private-hint"),
 		Identity: web.Identity{Subject: "private-subject", Name: "private-name", Email: "private@example.org"},
 	}
 	type application struct {
@@ -111,7 +111,7 @@ func TestSignInDiagnosticsOmitCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(format, output string) {
 				t.Helper()
-				for _, secret := range []string{cfg.ClientSecret.Value(), options.ReturnTo.Value(), result.IDTokenHint.Value()} {
+				for _, secret := range []string{cfg.ClientSecret.Value(), options.AppData.Value(), result.IDTokenHint.Value()} {
 					if strings.Contains(output, secret) {
 						t.Errorf("%s exposed a credential", format)
 					}

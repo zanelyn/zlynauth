@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -35,19 +36,19 @@ type Config struct {
 
 // Provider owns the discovered endpoints, client registration and signing key cache.
 type Provider struct {
-	userInfoURL            string
-	keys                   *jwks.Set
-	idAlgorithm            zlynauth.SigningAlgorithm
-	infoAlgorithm          zlynauth.SigningAlgorithm
-	logoutEndpoint         string
-	httpClient             *http.Client
-	oauth                  oauth2.Config
-	issuer                 string
-	trustedAudiences       []string
-	requiresIssuer         bool
-	canSelectAccount       bool
-	backChannelLogout      bool
-	requireLogoutSessionID bool
+	userInfoURL                string
+	keys                       *jwks.Set
+	idAlgorithm                zlynauth.SigningAlgorithm
+	infoAlgorithm              zlynauth.SigningAlgorithm
+	logoutEndpoint             string
+	httpClient                 *http.Client
+	oauth                      oauth2.Config
+	issuer                     string
+	trustedAudiences           []string
+	requiresIssuer             bool
+	canRequestAccountSelection bool
+	backChannelLogout          bool
+	requireLogoutSessionID     bool
 }
 
 // New discovers and validates the issuer before any credential-bearing request.
@@ -58,10 +59,10 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 	if !jwks.Supported(cfg.IDTokenSigningAlgorithm) || cfg.UserInfoSigningAlgorithm != "" && !jwks.Supported(cfg.UserInfoSigningAlgorithm) {
 		return nil, errors.New("unsupported registered signing algorithm")
 	}
-	if !oauthhttp.ValidEndpointURL(cfg.RedirectURI, "code", "state", "error", "error_description", "error_uri", "iss") {
+	if !validReturnURI(cfg.RedirectURI, "code", "state", "error", "error_description", "error_uri", "iss") {
 		return nil, errors.New("invalid registered redirect URI")
 	}
-	if cfg.PostLogoutRedirectURI != "" && !oauthhttp.ValidEndpointURL(cfg.PostLogoutRedirectURI, "state") {
+	if cfg.PostLogoutRedirectURI != "" && !validReturnURI(cfg.PostLogoutRedirectURI, "state") {
 		return nil, errors.New("invalid registered post-logout redirect URI")
 	}
 	if cfg.Scopes == nil {
@@ -89,6 +90,9 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 		return nil, errors.New("invalid OIDC discovery URL")
 	}
 	raw, _, err := oauthhttp.Document(client, req)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		if errors.Is(err, oauthhttp.ErrInvalidDocument) {
 			return nil, errors.New("invalid OIDC discovery metadata")
@@ -161,12 +165,27 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 			ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, RedirectURL: cfg.RedirectURI,
 			Scopes: slices.Clone(cfg.Scopes), Endpoint: endpoint,
 		},
-		trustedAudiences:       slices.Clone(cfg.TrustedAudiences),
-		requiresIssuer:         bool(metadata.RequiresIssuer),
-		canSelectAccount:       prompts == nil || slices.Contains(prompts, "select_account"),
-		backChannelLogout:      bool(metadata.BackChannelLogout),
-		requireLogoutSessionID: cfg.RequireBackChannelLogoutSessionID,
+		trustedAudiences:           slices.Clone(cfg.TrustedAudiences),
+		requiresIssuer:             bool(metadata.RequiresIssuer),
+		canRequestAccountSelection: prompts == nil || slices.Contains(prompts, "select_account"),
+		backChannelLogout:          bool(metadata.BackChannelLogout),
+		requireLogoutSessionID:     cfg.RequireBackChannelLogoutSessionID,
 	}, nil
+}
+
+func validReturnURI(raw string, reserved ...string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	// Check decoded segments, including separators encoded in the registration.
+	// Keep the original spelling for the authorization, token and logout requests.
+	for segment := range strings.SplitSeq(u.Path, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return oauthhttp.ValidEndpointURL(raw, reserved...)
 }
 
 func supportsRegistration(raw jsontext.Value, registered zlynauth.SigningAlgorithm, allowOmitted bool) bool {
@@ -191,8 +210,8 @@ func (p *Provider) LogoutEndpoint() string { return p.logoutEndpoint }
 // RequiresResponseIssuer reports the discovered RFC 9207 authorization response capability.
 func (p *Provider) RequiresResponseIssuer() bool { return p.requiresIssuer }
 
-// CanSelectAccount reports whether the issuer's metadata permits the select_account prompt.
-func (p *Provider) CanSelectAccount() bool { return p.canSelectAccount }
+// CanRequestAccountSelection reports whether the issuer's metadata permits the select_account prompt.
+func (p *Provider) CanRequestAccountSelection() bool { return p.canRequestAccountSelection }
 
 // AuthURL binds the transaction's nonce and S256 challenge to the authorization request.
 func (p *Provider) AuthURL(state, nonce, verifier string, selectAccount bool) string {

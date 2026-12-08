@@ -8,16 +8,18 @@ English | [简体中文](README.zh-CN.md)
 [![Version](https://img.shields.io/github/v/tag/zanelyn/zlynauth?sort=semver&label=version)](https://github.com/zanelyn/zlynauth/tags)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](LICENSE)
 
-[Web Guide](docs/web-sign-in.md) · [Device Flow](docs/device-authorization.md) · [Signing Algorithms](docs/signing-algorithms.md) · [Examples](https://github.com/zanelyn/zlynauth/tree/v0.2.0/examples) · [Feedback](#feedback-and-security) · [Security](SECURITY.md)
+[Web Guide](docs/web-sign-in.md) · [Device Flow](docs/device-authorization.md) · [Signing Algorithms](docs/signing-algorithms.md) · [Examples](#examples) · [Feedback](#feedback-and-security) · [Security](SECURITY.md)
 
 ZlynAuth provides OpenID Connect browser sign-in and logout, native OAuth 2.0 authorization, and resource access-token verification for Go applications. Applications choose their trusted issuer, accounts, sessions, and authorization rules.
+
+The examples and guides cover ZlynAuth v0.3.0.
 
 ## Key Capabilities
 
 - **JOSE and JWKS verification** uses the Go standard library and supports ten asymmetric JWS algorithms (`RS256/384/512`, `ES256/384/512`, `PS256/384/512`, and RFC 9864 `Ed25519`). The legacy `EdDSA` identifier is rejected. The `resource` package has no third-party production dependencies.
 - **OAuth and OIDC flows** include Authorization Code with PKCE S256, RFC 9207 `iss` validation, RP-Initiated Logout (GET and form POST), Back-Channel Logout 1.0, RFC 8252 loopback login, RFC 8628 Device Authorization Grant, and RFC 8707 Resource Indicators.
-- **Resource authorization** uses RFC 9068 JWT verification or RFC 7662 introspection. For HTTP MCP, publish RFC 9728 protected resource metadata and point to it with the `resource_metadata` parameter of the `WWW-Authenticate` Bearer challenge. [Resource example](https://github.com/zanelyn/zlynauth/blob/v0.2.0/examples/resource/README.md)
-- **Credential redaction** uses `zlynauth.Secret` and redacted result types for JSON and logging.
+- **Resource authorization** uses RFC 9068 JWT verification or RFC 7662 introspection. For HTTP MCP, the RFC 9728 protected resource metadata must list at least one issuer in `authorization_servers`. Pass the issuer to `resource.NewMetadata` and advertise the document with `resource_metadata` in the Bearer challenge. The example is in `examples/resource/README.md` in the checkout. [MCP authorization server discovery](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery#authorization-server-location)
+- **Credential redaction** uses `zlynauth.Secret` and redacted result types for JSON and logging. Check an optional credential with `Secret.IsZero()`.
 
 ## Packages at a Glance
 
@@ -25,20 +27,34 @@ The module path is `github.com/zanelyn/zlynauth`.
 
 | Import | What it provides | Application responsibility | Example |
 | --- | --- | --- | --- |
-| [`github.com/zanelyn/zlynauth`](https://pkg.go.dev/github.com/zanelyn/zlynauth) | Redacted credentials (`Secret`) and typed JOSE `SigningAlgorithm` constants | Choose registered algorithms and protect plaintext credentials. | — |
-| [`github.com/zanelyn/zlynauth/web`](https://pkg.go.dev/github.com/zanelyn/zlynauth/web) | Browser sign-in, verified identity, per-tab `ReturnTo`, RP-Initiated Logout, and Back-Channel Logout verification | Bind local accounts, manage sessions, handle logout receipts atomically, and validate redirect targets. | [`examples/web`](https://github.com/zanelyn/zlynauth/tree/v0.2.0/examples/web) |
-| [`github.com/zanelyn/zlynauth/native`](https://pkg.go.dev/github.com/zanelyn/zlynauth/native) | Loopback PKCE login, Device Authorization Grant (`LoginDevice`), [refresh](https://github.com/zanelyn/zlynauth/blob/v0.2.0/examples/native/README.md#store-and-rotate-credentials), and revocation | Open the browser or display device instructions, and persist credentials safely. | [`examples/native`](https://github.com/zanelyn/zlynauth/tree/v0.2.0/examples/native) |
-| [`github.com/zanelyn/zlynauth/resource`](https://pkg.go.dev/github.com/zanelyn/zlynauth/resource) | JWT verification or introspection requiring `aud` to contain the configured audience, RFC 9728 metadata, and Bearer challenges | Publish resource metadata, check required scopes, and enforce access control. | [`examples/resource`](https://github.com/zanelyn/zlynauth/tree/v0.2.0/examples/resource) |
+| [`github.com/zanelyn/zlynauth`](secret.go) | Redacted credentials (`Secret`) and typed JOSE `SigningAlgorithm` constants | Choose registered algorithms and protect plaintext credentials. | — |
+| [`github.com/zanelyn/zlynauth/web`](web) | Browser sign-in, verified identity, per-tab `AppData`, RP-Initiated Logout, and Back-Channel Logout verification | Bind local accounts, manage sessions, handle logout receipts atomically, and validate redirect targets. | `examples/web` |
+| [`github.com/zanelyn/zlynauth/native`](native) | Loopback PKCE login, Device Authorization Grant (`LoginDevice`), refresh, and revocation | Open the browser or display device instructions, and persist credentials safely. | `examples/native` |
+| [`github.com/zanelyn/zlynauth/resource`](resource) | JWT verification or introspection requiring `aud` to contain the configured audience, RFC 9728 metadata, and Bearer challenges | Read credentials with `ParseBearerHeader`, publish metadata, and enforce scopes and local permissions. | `examples/resource` |
 
-## Installation
+## Install v0.3.0
 
 Requires Go 1.27.4 or later.
 
 ```sh
-go get github.com/zanelyn/zlynauth@v0.2.0
+go get github.com/zanelyn/zlynauth@v0.3.0
 ```
 
-## Quick Start (Web Client)
+## Upgrading from v0.2 to v0.3
+
+| v0.2 integration | Change for v0.3 |
+| --- | --- |
+| `LoginOptions.ReturnTo`, `CallbackResult.ReturnTo` | Use `AppData` on both sides. Pack route and admission data together. Replace `MaxReturnToBytes` with `MaxAppDataBytes` (1,024) and `ErrReturnToTooLarge` with `ErrAppDataTooLarge`. During rollout, send pending callbacks to their original version or restart those sign-ins. |
+| `client.Begin(w, r, opts)` commits the response | On GET, call `redirect, err := client.Begin(r, opts)`. On success, set application cookies, then call `redirect.Redirect(w, r)`. Map the browser limit to 429 and transaction store exhaustion to 503. |
+| `CanSelectAccount()` and application-owned callback routing | Use `CanRequestAccountSelection()`. Register callback and post-logout URLs without dot segments. Route returns to the registered escaped path with the same fixed query values. |
+| Application code parses logout requests | Use `VerifyBackChannelLogout(r)` and the verified `event.ClientID` for session invalidation. Use `state, err := client.ParseLogoutReturn(r)` on the landing page. On success, `state.IsZero()` identifies a return without state. |
+| Raw random bytes in `LogoutOptions.State` | `PrepareLogout` rejects invalid UTF-8 and ASCII control characters. Encode random bytes with unpadded base64url, keep the encoded value within 1,024 bytes and compare that value on return. |
+| `client.Refresh(ctx, creds)` | Pass `native.RefreshOptions{}` to reuse the saved scopes, set `Scopes` to request a specific set, or use `OmitScope: true` to omit the parameter. Keep the saved credentials on `native.ErrInvalidScope`. |
+| Device `VerificationURI` is a string | Call `VerificationURI.Value()` when displaying the URI. Use `Secret.IsZero()` to check an optional secret. |
+| Application code parses the Authorization header and spells challenge codes | Use `resource.ParseBearerHeader(values []string) (zlynauth.Secret, error)` with `r.Header.Values("Authorization")`. A missing header returns a zero secret and nil. Pass `ErrorInvalidRequest`, `ErrorInvalidToken` or `ErrorInsufficientScope` from `resource` to `BearerChallenge`. |
+| Direct token verification | Pass the parsed credential to `VerifyAccessToken(ctx, token.Value())`. The verifier checks RFC 6750 Bearer syntax locally and returns `resource.ErrInvalidToken` for malformed input before contacting the introspection endpoint. |
+
+## Web quick start
 
 Register a confidential client with an exact HTTPS callback URL. Call `registerSignIn` once during startup and serve the mux over HTTPS. Import `context`, `errors`, `net/http`, `os`, `github.com/zanelyn/zlynauth`, and `github.com/zanelyn/zlynauth/web`.
 
@@ -59,14 +75,16 @@ func registerSignIn(
 	}
 
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
-		err := client.Begin(w, r, web.LoginOptions{
-			ReturnTo: zlynauth.NewSecret("projects"),
+		handoff, err := client.Begin(r, web.LoginOptions{
+			AppData: zlynauth.NewSecret("projects"),
 		})
 		switch {
 		case errors.Is(err, web.ErrTooManyTransactions):
 			http.Error(w, "Too many pending sign-ins", http.StatusTooManyRequests)
 		case err != nil:
 			http.Error(w, "Sign-in unavailable", http.StatusServiceUnavailable)
+		default:
+			handoff.Redirect(w, r)
 		}
 	})
 
@@ -89,13 +107,15 @@ func registerSignIn(
 }
 ```
 
-Apply your login rate limit before serving the `/login` handler. In `admit`, apply your sign-in policy and map `result.Identity.Issuer` and `result.Identity.Subject` to a local account. Create or rotate the local session before setting its cookie. Retain `result.SessionID` with the session if you handle back-channel logout. Map `result.ReturnTo.Value()` to an allowed local route before redirecting. [Web sign-in guide](docs/web-sign-in.md#verified-identity-and-application-policy)
+Apply your login rate limit before serving the `/login` handler. In `admit`, apply your sign-in policy and map `result.Identity.Issuer` and `result.Identity.Subject` to a local account. Create or rotate the local session before setting its cookie. Retain `result.SessionID` with the session if you handle back-channel logout. Map `result.AppData.Value()` to an allowed local route before redirecting. [Web sign-in guide](docs/web-sign-in.md#verified-identity-and-application-policy)
 
-The standalone modules cover sign-in and logout, native login and credential management, and protected API requests.
+## Examples
 
-- [Web sign-in and logout example](https://github.com/zanelyn/zlynauth/tree/v0.2.0/examples/web)
-- [Native PKCE and device flow CLI example](https://github.com/zanelyn/zlynauth/tree/v0.2.0/examples/native)
-- [Protected API resource example](https://github.com/zanelyn/zlynauth/tree/v0.2.0/examples/resource)
+The v0.3.0 source tree contains three standalone example modules.
+
+- `examples/web` — Web sign-in and logout example
+- `examples/native` — Native PKCE and device flow CLI example
+- `examples/resource` — Protected API resource example
 
 ## User Guides
 
@@ -133,7 +153,7 @@ Shared Go engineering tooling and conventions are maintained in [`zanelyn/go-fou
 - [Documentation rules](docs/AGENTS.md)
 - [Acceptance runners](acceptance/README.md)
 - [Application sign-in design decision (简体中文)](docs/project/decisions/application-sign-in.md)
-- [Release Checklist (简体中文)](docs/v0.2/public-candidate.md)
+- [v0.2.0 Release Checklist (简体中文)](docs/v0.2/public-candidate.md)
 
 ## Feedback and Security
 

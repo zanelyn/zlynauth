@@ -55,9 +55,9 @@ func TestBearerChallenge(t *testing.T) {
 	}{
 		{meta, "", nil, `Bearer resource_metadata="` + meta + `"`},
 		{"", "", []string{"books:read"}, `Bearer scope="books:read"`},
-		{"", "invalid_request", nil, `Bearer error="invalid_request"`},
-		{"", "invalid_token", nil, `Bearer error="invalid_token"`},
-		{meta, "insufficient_scope", []string{"books:read", "books:write"}, `Bearer error="insufficient_scope", resource_metadata="` + meta + `", scope="books:read books:write"`},
+		{"", resource.ErrorInvalidRequest, nil, `Bearer error="invalid_request"`},
+		{"", resource.ErrorInvalidToken, nil, `Bearer error="invalid_token"`},
+		{meta, resource.ErrorInsufficientScope, []string{"books:read", "books:write"}, `Bearer error="insufficient_scope", resource_metadata="` + meta + `", scope="books:read books:write"`},
 	} {
 		got, err := resource.BearerChallenge(tc.url, tc.code, tc.scopes...)
 		if err != nil || got != tc.want {

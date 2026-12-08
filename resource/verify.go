@@ -31,7 +31,7 @@ type accessClaims struct {
 	Confirmation jsontext.Value        `json:"cnf"`
 }
 
-// VerifyAccessToken verifies a bearer of at most 64 KiB for the configured audience
+// VerifyAccessToken verifies an RFC 6750 bearer credential of at most 64 KiB for the configured audience
 // using an RFC 9068 JWT or an active, authenticated introspection result.
 // A nonempty token_use must be access or access_token. An omitted scope grants no scopes.
 // Expiry is a hard deadline. Issued-at and not-before allow one minute of clock skew
@@ -45,7 +45,7 @@ func (v *Verifier) VerifyAccessToken(ctx context.Context, token string) (Grant, 
 	if err := ctx.Err(); err != nil {
 		return Grant{}, err
 	}
-	if token == "" || len(token) > jwks.MaxTokenBytes {
+	if len(token) > jwks.MaxTokenBytes || !oauthhttp.ValidBearerToken(token) {
 		return Grant{}, ErrInvalidToken
 	}
 	var c accessClaims

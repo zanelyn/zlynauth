@@ -71,7 +71,7 @@ func TestCallbackOptionalProfileClaims(t *testing.T) {
 				t.Fatal(err)
 			}
 			begin := httptest.NewRecorder()
-			if err := client.Begin(begin, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://app.example/login", nil), web.LoginOptions{}); err != nil {
+			if err := deliverLogin(client, begin, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://app.example/login", nil), web.LoginOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			location, err := url.Parse(begin.Header().Get("Location"))
@@ -106,7 +106,7 @@ func TestCallbackOptionalProfileClaims(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got.Identity, want) {
 				t.Fatalf("identity %+v, error %v; want %+v", got.Identity, err, want)
 			}
-			if got.IDTokenHint.Value() != "" {
+			if !got.IDTokenHint.IsZero() {
 				t.Fatal("returned an ID token without a provider logout endpoint")
 			}
 		})

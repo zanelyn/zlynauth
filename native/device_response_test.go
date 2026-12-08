@@ -39,7 +39,12 @@ func TestDeviceAuthorizationResponse(t *testing.T) {
 		{"cross port", complete, "https://verify.example:8443/code/ABCD-1234", true},
 		{"omitted complete", `"verification_uri_complete":"` + complete + `",`, "", true},
 		{"empty user code", `"user_code":"ABCD-1234"`, `"user_code":""`, false},
+		{"newline in user code", `"user_code":"ABCD-1234"`, `"user_code":"ABCD\n1234"`, false},
+		{"escape in user code", `"user_code":"ABCD-1234"`, `"user_code":"ABCD\u001b1234"`, false},
+		{"DEL in user code", `"user_code":"ABCD-1234"`, `"user_code":"ABCD\u007f1234"`, false},
+		{"invalid UTF-8 in user code", `"user_code":"ABCD-1234"`, "\"user_code\":\"ABCD\xff1234\"", false},
 		{"empty device code", devicePrivate, "", false},
+		{"same device and user code", devicePrivate, "ABCD-1234", false},
 		{"null user code", `"ABCD-1234"`, "null", false},
 		{"empty URL", "https://verify.example/start", "", false},
 		{"null expiry", "120", "null", false},
@@ -75,7 +80,7 @@ func TestDeviceAuthorizationResponse(t *testing.T) {
 			displays := 0
 			_, err := client.LoginDevice(t.Context(), func(_ context.Context, d native.DeviceAuthorization) error {
 				displays++
-				if d.VerificationURI != "https://verify.example/start" || d.VerificationURIComplete.Value() != "" || d.UserCode.Value() != "ABCD-1234" {
+				if d.VerificationURI.Value() != "https://verify.example/start" || !d.VerificationURIComplete.IsZero() || d.UserCode.Value() != "ABCD-1234" {
 					t.Error("expected unchanged base URI and user code, with no shortcut")
 				}
 				return errors.New("private-display-error")
@@ -130,7 +135,7 @@ func TestDeviceVerificationOrigin(t *testing.T) {
 				var displayed bool
 				_, err := client.LoginDevice(t.Context(), func(_ context.Context, d native.DeviceAuthorization) error {
 					displayed = true
-					if d.VerificationURI != base || d.UserCode.Value() != "ABCD-1234" || d.VerificationURIComplete.Value() != want {
+					if d.VerificationURI.Value() != base || d.UserCode.Value() != "ABCD-1234" || d.VerificationURIComplete.Value() != want {
 						t.Error("incorrect verification instructions")
 					}
 					return nil
@@ -262,7 +267,7 @@ func TestDeviceDeadlinesAndCancellation(t *testing.T) {
 					return nil
 				})
 				if !errors.Is(err, tc.want) || polls != tc.wantPolls || time.Since(start) != tc.duration ||
-					creds.AccessToken.Value() != "" || strings.Contains(err.Error(), "private") {
+					!creds.AccessToken.IsZero() || strings.Contains(err.Error(), "private") {
 					t.Fatalf("got %v after %v and %d polls", err, time.Since(start), polls)
 				}
 			})

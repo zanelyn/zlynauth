@@ -35,7 +35,19 @@ from the checkout through a local `replace` directive.
 
 ## Sign in across tabs
 
-While signed out, visit the home page so the tabs share a browser cookie. Open
+The example stores a JSON route key, browser binding digest, session revision and
+logout epoch together in `LoginOptions.AppData`. After `Begin` saves the transaction,
+the handler sets any new application cookie and calls `LoginRedirect.Redirect`.
+After verifying the callback and mapping the identity to a local account, the
+handler reads `AppData` and looks up the route key. An unknown route returns
+HTTP 400. For a known route, the handler checks admission and rotates or reuses
+the session under the store lock, then redirects to the selected page.
+
+While signed out, visit the home page so the tabs share a browser cookie. An
+anonymous page issues a short-lived, authenticated binding without allocating a
+server record or timer. The first sign-in using that cookie reserves one record.
+Tabs starting together share the reservation. If every attempt fails to prepare
+its redirect, the reservation is released. Open
 `/projects` and `/settings` in separate tabs and start sign-in from each.
 The first callback to complete creates the browser's session and returns to its
 own page. A sibling tab can finish at its own destination if its callback sends
@@ -53,9 +65,10 @@ If a response carrying a new session cookie is lost, start sign-in again in the
 same browser. The fresh callback can replace the undelivered bearer. A browser
 that still has a valid session cookie but has lost its browser binding can view
 its account and sign out locally before starting a fresh sign-in. Sessions expire
-after one hour. Unused new browser bindings expire after 15 minutes. The in-memory store
-holds up to 4,096 browser records. When full, new browsers receive HTTP 503 until
-a slot is released. Existing browsers can still sign in and rotate sessions.
+after one hour. Unclaimed page cookies and pending browser records each have a
+15-minute lifetime. The in-memory store holds up to 4,096 browser records. When
+full, public pages remain available and a sign-in that needs a new slot receives
+HTTP 503. Established browsers can still sign in and rotate sessions.
 Restarting the example clears its sessions and pending sign-ins.
 To switch issuers, change the registration and configure that issuer's subject-to-account
 mapping in `APP_ACCOUNTS_JSON`.
@@ -73,8 +86,8 @@ post-logout redirect URI and set `OIDC_POST_LOGOUT_REDIRECT_URI` to that URL.
 The default GET sends the client ID. Set `OIDC_LOGOUT_METHOD=POST` to keep the
 verified ID token hint in the server-side session and send it in a form POST.
 Check that the provider accepts cross-site POSTs with its cookie settings.
-The example returns to a fixed page. Applications that correlate the return
-can use browser-bound [logout state](../../docs/web-sign-in.md#local-and-provider-logout).
+The example uses `ParseLogoutReturn` to recognize its fixed, state-free landing page. Applications that correlate the return
+can bind logout state to the browser as described in the checkout’s `docs/web-sign-in.md`.
 
 ## Receive notifications from the OP
 
@@ -83,16 +96,16 @@ Set `OIDC_REQUIRE_BACKCHANNEL_LOGOUT_SESSION_ID=true` and register
 `backchannel_logout_session_required: true` to require session-scoped notifications.
 The default also accepts subject-wide notifications.
 
-After a matching notification, reloading with the original cookie shows the user
+The handler calls `VerifyBackChannelLogout` and scopes the replay receipt to the verified issuer and `LogoutEvent.ClientID`. After a matching notification, reloading with the original cookie shows the user
 signed out. A new sign-in can succeed, and redelivery of that notification leaves
 the new session active. The example returns 200 after committing the logout or
 recognizing a replay. If its receipt store is full, it returns 400 so the OP can retry.
 An application with persistent sessions must commit invalidation and the replay
-receipt together. [Back-channel logout integration](../../docs/web-sign-in.md#receive-back-channel-logout)
+receipt together. See `docs/web-sign-in.md` in the checkout for the registration and replay contract.
 
 ## Run the two-provider browser check
 
-From the repository root, follow the [browser check requirements](../../acceptance/README.md#run-the-browser-checks), then run:
+From the repository root, install the prerequisites listed in `acceptance/README.md` and run
 
 ```sh
 uv run --script acceptance/run.py
@@ -100,7 +113,7 @@ uv run --script acceptance/run.py
 
 Pass `--chrome` to use installed Chrome. The same Web binary signs in through
 two issuers that assign Alice the same subject. The app maps her to a different
-local account for each issuer. [Web sign-in acceptance record (简体中文)](../../docs/v0.2/web-sign-in.md)
+local account for each issuer. [v0.2 Web sign-in acceptance record (简体中文)](https://github.com/zanelyn/zlynauth/blob/v0.2.0/docs/v0.2/web-sign-in.md)
 
 ## Check an already running provider
 

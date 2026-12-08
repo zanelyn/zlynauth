@@ -13,10 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/zanelyn/zlynauth"
 	"github.com/zanelyn/zlynauth/resource"
@@ -84,8 +82,6 @@ func discoverIssuer(ctx context.Context, cfg resource.IssuerConfig) (*resource.I
 	return resource.Discover(ctx, cfg)
 }
 
-var bearerHeader = regexp.MustCompile(`^(?i:Bearer) +([A-Za-z0-9._~+/-]+=*)$`)
-
 func catalogRoutes(verifier *resource.Verifier, metadata resource.Metadata) (http.Handler, error) {
 	catalog, err := url.ParseRequestURI(metadata.Resource)
 	if err != nil || catalog.RawQuery != "" || catalog.ForceQuery {
@@ -102,8 +98,9 @@ func catalogRoutes(verifier *resource.Verifier, metadata resource.Metadata) (htt
 		return pattern
 	}
 	catalogPath := exactPath(catalog)
-	// ServeMux redirects unclean request paths and cannot register them as GET patterns.
-	if path.Clean(catalogPath) != catalogPath {
+	// Check dot segments while preserving escaped slashes within a route segment.
+	pathWithLiteralDots := strings.NewReplacer("%2e", ".", "%2E", ".").Replace(catalogPath)
+	if path.Clean(pathWithLiteralDots) != pathWithLiteralDots {
 		return nil, errors.New("catalog requires a canonical RESOURCE_URI path")
 	}
 	mux := http.NewServeMux()
@@ -123,31 +120,18 @@ func catalogRoutes(verifier *resource.Verifier, metadata resource.Metadata) (htt
 		w.WriteHeader(status)
 	}
 	mux.HandleFunc("GET "+catalogPath, func(w http.ResponseWriter, r *http.Request) {
-		headers := r.Header.Values("Authorization")
+		token, err := resource.ParseBearerHeader(r.Header.Values("Authorization"))
 		switch {
-		case len(headers) > 1 || r.ContentLength != 0:
-			challenge(w, http.StatusBadRequest, "invalid_request")
+		case r.ContentLength != 0 || errors.Is(err, resource.ErrMalformedAuthorization):
+			challenge(w, http.StatusBadRequest, resource.ErrorInvalidRequest)
 			return
-		case len(headers) == 0:
+		case token.IsZero():
 			challenge(w, http.StatusUnauthorized, "")
 			return
 		}
-		scheme := headers[0]
-		if end := strings.IndexFunc(scheme, unicode.IsSpace); end >= 0 {
-			scheme = scheme[:end]
-		}
-		if scheme != "" && !strings.EqualFold(scheme, "Bearer") {
-			challenge(w, http.StatusUnauthorized, "")
-			return
-		}
-		match := bearerHeader.FindStringSubmatch(headers[0])
-		if len(match) == 0 {
-			challenge(w, http.StatusBadRequest, "invalid_request")
-			return
-		}
-		grant, err := verifier.VerifyAccessToken(r.Context(), match[1])
+		grant, err := verifier.VerifyAccessToken(r.Context(), token.Value())
 		if errors.Is(err, resource.ErrInvalidToken) {
-			challenge(w, http.StatusUnauthorized, "invalid_token")
+			challenge(w, http.StatusUnauthorized, resource.ErrorInvalidToken)
 			return
 		}
 		if err != nil {
@@ -158,7 +142,7 @@ func catalogRoutes(verifier *resource.Verifier, metadata resource.Metadata) (htt
 			return
 		}
 		if !grant.HasScope(catalogScope) {
-			challenge(w, http.StatusForbidden, "insufficient_scope")
+			challenge(w, http.StatusForbidden, resource.ErrorInsufficientScope)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -170,7 +154,7 @@ func catalogRoutes(verifier *resource.Verifier, metadata resource.Metadata) (htt
 		// Reject query credentials before ServeMux can copy them into a redirect.
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || query.Has("access_token") {
-			challenge(w, http.StatusBadRequest, "invalid_request")
+			challenge(w, http.StatusBadRequest, resource.ErrorInvalidRequest)
 			return
 		}
 		mux.ServeHTTP(w, r)

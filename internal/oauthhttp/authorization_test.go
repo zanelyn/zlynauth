@@ -17,6 +17,19 @@ func TestHTTPSURLSyntax(t *testing.T) {
 	}{
 		{"escaped spaces and percent", "/a%20b?fixed=a%20b%25", true},
 		{"escaped question mark", "/a%3fb", true},
+		{"path punctuation", "/a!$&'()*+,-.;=:@~_/", true},
+		{"query punctuation", "?q=/p?x=:@!$'()*+,-._~", true},
+		{"escaped brackets and Unicode", "/%5b%C3%A9%5D?q=%5b%5D", true},
+		{"bare path brackets", "/path[0]", false},
+		{"bare query brackets", "?items[]=one", false},
+		{"bare path quote", "/path\"name", false},
+		{"bare query quote", "?q=\"name\"", false},
+		{"bare path angle bracket", "/<path>", false},
+		{"bare query angle bracket", "?q=<value>", false},
+		{"bare path brace", "/{path}", false},
+		{"bare query pipe", "?q=a|b", false},
+		{"bare path Unicode", "/café", false},
+		{"bare query Unicode", "?q=café", false},
 		{"bare path space", "/a b", false},
 		{"bare query space", "/a?fixed=a b", false},
 		{"Unicode whitespace", "/a?fixed=a\u00a0b", false},
@@ -34,6 +47,15 @@ func TestHTTPSURLSyntax(t *testing.T) {
 				t.Errorf("ValidEndpointURL(%q) = %t, want %t", raw, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestHTTPSURLPreservesEscapedPathAndQuery(t *testing.T) {
+	const path = "/%6A%2f%3F/%5b"
+	const query = "x=%2f%2F&y=%7e"
+	u := oauthhttp.ParseHTTPSURL("HTTPS://[2001:db8::1]:8443" + path + "?" + query)
+	if u == nil || u.Hostname() != "2001:db8::1" || u.EscapedPath() != path || u.RawQuery != query {
+		t.Fatal("IPv6 endpoint lost its original path or query spelling")
 	}
 }
 

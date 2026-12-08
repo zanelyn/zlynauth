@@ -65,17 +65,36 @@ func TestGrantedScopesAcrossRefresh(t *testing.T) {
 	if err != nil || !slices.Equal(first.Scopes, []string{"catalog:read", "search"}) {
 		t.Fatalf("login scopes = %q, error %v", first.Scopes, err)
 	}
-	second, err := client.Refresh(t.Context(), first)
+	second, err := client.Refresh(t.Context(), first, RefreshOptions{})
 	if err != nil || !slices.Equal(second.Scopes, []string{"catalog:read"}) {
 		t.Fatalf("first refresh scopes = %q, error %v", second.Scopes, err)
 	}
-	third, err := client.Refresh(t.Context(), second)
+	third, err := client.Refresh(t.Context(), second, RefreshOptions{Scopes: []string{}})
 	if err != nil || !slices.Equal(third.Scopes, second.Scopes) || third.RefreshToken.Value() != "rotated" {
 		t.Fatalf("second refresh scopes = %q, error %v", third.Scopes, err)
 	}
 	third.Scopes[0] = "changed"
 	if second.Scopes[0] != "catalog:read" {
 		t.Fatal("refresh shared its scope slice with the previous grant")
+	}
+}
+
+func TestExplicitRefreshScopes(t *testing.T) {
+	old := Credentials{RefreshToken: zlynauth.NewSecret("original"), Scopes: []string{"read", "write"}}
+	opts := RefreshOptions{Scopes: []string{"read"}}
+	client := scopeClient(t, []string{"configured"}, func(w http.ResponseWriter, r *http.Request) {
+		if r.PostFormValue("scope") != "read" {
+			t.Error("refresh did not send the explicitly requested scope")
+		}
+		writeTestResponse(t, w, `{"access_token":"new","token_type":"Bearer"}`)
+	})
+	result, err := client.Refresh(t.Context(), old, opts)
+	if err != nil || !slices.Equal(result.Scopes, []string{"read"}) {
+		t.Fatalf("refresh scopes = %q, error %v", result.Scopes, err)
+	}
+	result.Scopes[0] = "changed"
+	if !slices.Equal(opts.Scopes, []string{"read"}) || !slices.Equal(old.Scopes, []string{"read", "write"}) {
+		t.Fatal("refresh changed the input scopes")
 	}
 }
 
@@ -106,9 +125,33 @@ func TestOmittedGrantScope(t *testing.T) {
 				}
 			}
 			old := Credentials{RefreshToken: grant.RefreshToken}
-			refreshed, err := client.Refresh(t.Context(), old)
+			refreshed, err := client.Refresh(t.Context(), old, RefreshOptions{})
 			if err != nil || refreshed.Scopes != nil {
 				t.Fatalf("refresh with no stored scope returned %#v, error %v", refreshed.Scopes, err)
+			}
+		})
+	}
+}
+
+func TestRefreshOmitScope(t *testing.T) {
+	for _, tt := range []struct {
+		name, field string
+		want        []string
+	}{
+		{"unspecified response", "", nil},
+		{"original grant", `,"scope":"read write"`, []string{"read", "write"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := scopeClient(t, nil, func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseForm(); err != nil || r.PostForm.Has("scope") {
+					t.Error("refresh did not omit the scope field")
+				}
+				writeTestResponse(t, w, `{"access_token":"new","token_type":"Bearer"`+tt.field+`}`)
+			})
+			old := Credentials{RefreshToken: zlynauth.NewSecret("refresh"), Scopes: []string{"read"}}
+			got, err := client.Refresh(t.Context(), old, RefreshOptions{OmitScope: true})
+			if err != nil || !reflect.DeepEqual(got.Scopes, tt.want) || !slices.Equal(old.Scopes, []string{"read"}) {
+				t.Fatalf("refreshed scopes = %q, previous = %q, error %v", got.Scopes, old.Scopes, err)
 			}
 		})
 	}
@@ -127,7 +170,7 @@ func TestMalformedGrantScope(t *testing.T) {
 				}
 			}
 			check(client.Login(t.Context(), completeLoginCallback))
-			check(client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("previous"), Scopes: []string{"read"}}))
+			check(client.Refresh(t.Context(), Credentials{RefreshToken: zlynauth.NewSecret("previous"), Scopes: []string{"read"}}, RefreshOptions{}))
 		})
 	}
 }

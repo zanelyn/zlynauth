@@ -32,10 +32,15 @@ type browserState struct {
 	revision  uint64
 	current   session
 	expiresAt time.Time
+	timer     *time.Timer
+	// Nonzero while the first sign-in redirects are being prepared. The first
+	// success publishes this record. The last failure releases it.
+	preparing int
 }
 
 type sessionStore struct {
 	mu                   sync.Mutex
+	bindings             browserBindings
 	browsers             map[string]*browserState
 	bearers              map[string]*browserState
 	logoutEpoch          uint64
@@ -47,6 +52,7 @@ type sessionStore struct {
 
 func newSessionStore() sessionStore {
 	return sessionStore{
+		bindings: newBrowserBindings(),
 		browsers: make(map[string]*browserState),
 		bearers:  make(map[string]*browserState),
 		logouts:  make(map[logoutReceipt]completedLogout),
@@ -54,6 +60,9 @@ func newSessionStore() sessionStore {
 }
 
 func (s *sessionStore) load(id string) session {
+	if id == "" {
+		return session{}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if b := s.bearers[sessionDigest(id)]; b != nil && time.Now().Before(b.expiresAt) {
@@ -69,12 +78,34 @@ func (s *sessionStore) foreignBearer(digest string, b *browserState, now time.Ti
 	return owner != nil && owner != b && now.Before(owner.expiresAt)
 }
 
-// snapshot reads the existing revision. Only a new browser needs a write.
-// Expired or unknown cookies can never select a newly allocated record.
-func (s *sessionStore) snapshot(browser, id string) (loginAttempt, string, error) {
+// pageCookie returns a new binding only when the browser has neither an active
+// record nor a claimable page cookie. Visiting a page never reserves a slot.
+func (s *sessionStore) pageCookie(cookie string) string {
+	now := time.Now()
+	if cookie == "" {
+		return s.bindings.issue(now)
+	}
+	if s.bindings.claimable(cookie, now) {
+		return ""
+	}
+	s.mu.Lock()
+	b := s.browsers[sessionDigest(cookie)]
+	active := b != nil && now.Before(b.expiresAt)
+	s.mu.Unlock()
+	if active {
+		return ""
+	}
+	return s.bindings.issue(now)
+}
+
+// snapshot reserves a slot for a new sign-in or reads the established revision.
+// Only a binding issued by this process and still in its claim window can
+// select a new record. Its claim window ends no later than the record expires.
+func (s *sessionStore) snapshot(presented, id string) (loginAttempt, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	browser := sessionDigest(presented)
 	b := s.browsers[browser]
 	if s.foreignBearer(sessionDigest(id), b, now) {
 		return loginAttempt{}, "", errSessionChanged
@@ -83,18 +114,23 @@ func (s *sessionStore) snapshot(browser, id string) (loginAttempt, string, error
 	if b != nil && !now.Before(b.expiresAt) {
 		s.forget(browser, b)
 		b = nil
+		presented = ""
 	}
 	if b == nil {
 		if len(s.browsers) >= maxSessions {
 			return loginAttempt{}, "", errSessionCapacity
 		}
-		cookie = rand.Text()
-		browser = sessionDigest(cookie)
-		b = &browserState{expiresAt: now.Add(anonymousLifetime)}
+		if !s.bindings.claimable(presented, now) {
+			cookie = s.bindings.issue(now)
+			browser = sessionDigest(cookie)
+		}
+		b = &browserState{expiresAt: now.Add(anonymousLifetime), preparing: 1}
 		s.browsers[browser] = b
-		time.AfterFunc(anonymousLifetime, func() { s.expire(browser) })
+		b.timer = time.AfterFunc(anonymousLifetime, func() { s.expire(browser) })
+	} else if b.preparing != 0 {
+		b.preparing++
 	}
-	return loginAttempt{binding: browser, revision: b.revision, epoch: s.logoutEpoch}, cookie, nil
+	return loginAttempt{Binding: browser, Revision: b.revision, Epoch: s.logoutEpoch}, cookie, nil
 }
 
 // expire releases even an idle session's ID token hint. Successful admission
@@ -104,7 +140,7 @@ func (s *sessionStore) expire(browser string) {
 	defer s.mu.Unlock()
 	if b := s.browsers[browser]; b != nil {
 		if delay := time.Until(b.expiresAt); delay > 0 {
-			time.AfterFunc(delay, func() { s.expire(browser) })
+			b.timer.Reset(delay)
 		} else {
 			s.forget(browser, b)
 		}
@@ -112,8 +148,26 @@ func (s *sessionStore) expire(browser string) {
 }
 
 func (s *sessionStore) forget(browser string, b *browserState) {
+	b.timer.Stop()
 	delete(s.bearers, b.current.digest)
 	delete(s.browsers, browser)
+}
+
+func (s *sessionStore) finishBegin(binding string, success bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.browsers[binding]
+	if b == nil || b.preparing == 0 {
+		return
+	}
+	if success {
+		b.preparing = 0
+		return
+	}
+	b.preparing--
+	if b.preparing == 0 {
+		s.forget(binding, b)
+	}
 }
 
 func (s *sessionStore) clearCurrent(b *browserState) {
@@ -127,15 +181,15 @@ func (s *sessionStore) rotate(id, browser string, attempt loginAttempt, account 
 	defer s.mu.Unlock()
 	now := time.Now()
 	b := s.browsers[browser]
-	if b == nil || browser != attempt.binding || !now.Before(b.expiresAt) || s.loggedOutSince(attempt.epoch, upstream) {
+	if b == nil || browser != attempt.Binding || !now.Before(b.expiresAt) || s.loggedOutSince(attempt.Epoch, upstream) {
 		return "", errSessionChanged
 	}
 	presented := sessionDigest(id)
 	current := b.current
-	if b.revision != attempt.revision {
+	if b.revision != attempt.Revision {
 		// The winning anonymous callback already set the cookie. A matching
 		// sibling can finish its own navigation without changing that session.
-		if current.fromAnonymous && b.revision == attempt.revision+1 &&
+		if current.fromAnonymous && b.revision == attempt.Revision+1 &&
 			current.digest == presented && current.account == account && current.upstream == upstream {
 			return "", nil
 		}
