@@ -89,5 +89,3 @@ using its temporary CA. Chromium opens the consent screen for `catalog:read`. Th
 completes PKCE S256 at its registered loopback path `/callback/catalog`. The resource verifies the
 access token through authenticated introspection, the example prints
 `4 books`, and the issuer returns HTTP 200 to the client's revocation request. The built-in fixture also verifies 200, 401 and 403 through both resource validation modes.
-
-[Published v0.2.0 native and resource acceptance record (简体中文)](https://github.com/zanelyn/zlynauth/blob/v0.2.0/docs/v0.2/native-resource.md)

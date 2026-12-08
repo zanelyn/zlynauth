@@ -8,7 +8,7 @@
 [![Version](https://img.shields.io/github/v/tag/zanelyn/zlynauth?sort=semver&label=version)](https://github.com/zanelyn/zlynauth/tags)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](LICENSE)
 
-[Web 登录指南](docs/web-sign-in.md) · [设备授权指南](docs/device-authorization.md) · [签名算法指南](docs/signing-algorithms.md) · [独立示例](#独立示例) · [反馈](#反馈与安全) · [安全策略](SECURITY.md)
+[Web 登录指南](docs/web-sign-in.md) · [设备授权指南](docs/device-authorization.md) · [签名算法指南](docs/signing-algorithms.md) · [独立示例](#独立示例) · [变更日志](CHANGELOG.md) · [反馈](#反馈与安全) · [安全策略](SECURITY.md)
 
 ZlynAuth 为 Go 应用提供 OpenID Connect 浏览器登录与登出、原生 OAuth 2.0 授权和资源访问令牌验证。应用自行选择可信身份提供方、账号、会话和授权规则。
 
@@ -153,7 +153,7 @@ task build               # 编译全部已登记模块的包与命令
 - [文档规范](docs/AGENTS.md)
 - [黑盒与消费者验收命令](acceptance/README.md)
 - [应用侧登录设计决策（简体中文）](docs/project/decisions/application-sign-in.md)
-- [v0.2.0 发布检查清单](docs/v0.2/public-candidate.md)
+- [变更日志](CHANGELOG.md)
 
 ## 反馈与安全
 

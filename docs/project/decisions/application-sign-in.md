@@ -1,7 +1,7 @@
 # ZlynAuth 应用侧登录的职责与验收
 
 Created: 2026-12-03T14:14:46+08:00\
-Updated: 2026-12-08T15:08:30+08:00\
+Updated: 2026-12-08T16:28:00+08:00\
 Status: approved\
 Related: [角色包一览](../../../README.zh-CN.md#角色包一览)、[Web 客户端契约](../../web-sign-in.md)
 
@@ -28,4 +28,4 @@ Related: [角色包一览](../../../README.zh-CN.md#角色包一览)、[Web 客�
 
 ## 验收
 
-v0.2 的[Web 登录验收](../../v0.2/web-sign-in.md)覆盖多标签、换号和切换 issuer 后的账号绑定。[后台登出与设备授权](../../v0.2/logout-device.md)覆盖按会话或主体登出、通知重投和设备同意流程。[原生授权与资源验票](../../v0.2/native-resource.md)覆盖回环登录、受众和 scope。接入外部身份提供方时，可用同一 Web 示例验证实际登记。[验收入口](../../../acceptance/README.md#run-the-browser-checks)
+浏览器验收覆盖多标签页登录、换号、切换 issuer 后的账号绑定、按会话或主体后台登出、通知重投、设备同意流程，以及回环登录、受众和 scope 校验。接入外部身份提供方时，可用同一 Web 示例验证实际登记。[验收入口](../../../acceptance/README.md#run-the-browser-checks)

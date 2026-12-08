@@ -26,7 +26,7 @@ Trace success and failure through the affected entry point:
 
 ## Go Comments
 
-Start doc comments with the declared name. Document caller-visible invariants, zero values, error categories, ordering, concurrency, cancellation, lifetime, ownership, and side effects where relevant. Give temporary workarounds a removal condition. Keep change history in Git and record enduring design choices in [decision records](../AGENTS.md#plans-decisions-and-execution-records).
+Start doc comments with the declared name. Document caller-visible invariants, zero values, error categories, ordering, concurrency, cancellation, lifetime, ownership, and side effects where relevant. Give temporary workarounds a removal condition. Keep change history in Git and record enduring design choices in [decision records](../AGENTS.md#decisions-and-release-history).
 
 ## Tests
 

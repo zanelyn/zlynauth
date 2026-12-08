@@ -1,5 +1,5 @@
-github.com/zanelyn/go-foundation v0.1.3 h1:F1PUS+gyAZosXP+ITlvAMQn+GJ/KtQGAcYjQ/iNyvcI=
-github.com/zanelyn/go-foundation v0.1.3/go.mod h1:bQGg7JXb81VXtcTfdWI0vrPY8mSjyV7K3KC7LCoCubI=
+github.com/zanelyn/go-foundation v0.1.4 h1:vDiy0K7jyfu0WADFgg4hO67t0a5Vnbg3MQF3dnqAtHM=
+github.com/zanelyn/go-foundation v0.1.4/go.mod h1:bQGg7JXb81VXtcTfdWI0vrPY8mSjyV7K3KC7LCoCubI=
 golang.org/x/mod v0.43.0 h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
 golang.org/x/mod v0.43.0/go.mod h1:4ec1JnuyBz5+FIVhg86UsA39YG8BpnrZdJYSNHmGzHY=
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=

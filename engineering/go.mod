@@ -3,7 +3,7 @@ module github.com/zanelyn/zlynauth/engineering
 go 1.27.4
 
 require (
-	github.com/zanelyn/go-foundation v0.1.3
+	github.com/zanelyn/go-foundation v0.1.4
 	golang.org/x/mod v0.43.0
 )
 

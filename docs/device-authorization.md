@@ -10,4 +10,4 @@ The client keeps the `device_code` field private and sends it only in the HTTPS 
 
 Both authorization requests target the same configured resource. On success, check `Credentials.Scopes` for the operation you intend to perform. When the issuer omits `scope`, credentials inherit the login request's scopes. If both omit scope, the slice is nil. Use the same credential storage, `Refresh` and `Revoke` paths as after a browser login. See "Store and rotate credentials" in `examples/native/README.md` in the checkout.
 
-[v0.2.0 device authorization acceptance record (简体中文)](v0.2/logout-device.md#native-设备授权)
+[Device authorization browser acceptance](../acceptance/README.md#browser-acceptance)

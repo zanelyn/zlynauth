@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install engineering tools
-        uses: zanelyn/go-foundation/ci@0baca02e3534c54d2fdd3ff803918223e9a6b77e # v0.1.3
+        uses: zanelyn/go-foundation/ci@0fabc3c2874ea479cd8b9f838cd6eee99376a5ba # v0.1.4
       - name: Run quality gate
         run: task check
       - name: Run race detector
@@ -63,7 +63,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install engineering tools
-        uses: zanelyn/go-foundation/ci@0baca02e3534c54d2fdd3ff803918223e9a6b77e # v0.1.3
+        uses: zanelyn/go-foundation/ci@0fabc3c2874ea479cd8b9f838cd6eee99376a5ba # v0.1.4
       - name: Verify shared foundation and formatting on Windows
         run: task check:foundation fmt:check
       - name: Test main module on Windows
@@ -84,7 +84,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install engineering tools
-        uses: zanelyn/go-foundation/ci@0baca02e3534c54d2fdd3ff803918223e9a6b77e # v0.1.3
+        uses: zanelyn/go-foundation/ci@0fabc3c2874ea479cd8b9f838cd6eee99376a5ba # v0.1.4
       - name: Verify shared foundation and formatting on macOS
         run: task check:foundation fmt:check
       - name: Test main module on macOS

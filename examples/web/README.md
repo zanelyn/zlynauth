@@ -87,7 +87,7 @@ The default GET sends the client ID. Set `OIDC_LOGOUT_METHOD=POST` to keep the
 verified ID token hint in the server-side session and send it in a form POST.
 Check that the provider accepts cross-site POSTs with its cookie settings.
 The example uses `ParseLogoutReturn` to recognize its fixed, state-free landing page. Applications that correlate the return
-can bind logout state to the browser as described in the checkout’s `docs/web-sign-in.md`.
+can bind logout state to the browser as described in the checkout's `docs/web-sign-in.md`.
 
 ## Receive notifications from the OP
 
@@ -113,7 +113,7 @@ uv run --script acceptance/run.py
 
 Pass `--chrome` to use installed Chrome. The same Web binary signs in through
 two issuers that assign Alice the same subject. The app maps her to a different
-local account for each issuer. [v0.2 Web sign-in acceptance record (简体中文)](https://github.com/zanelyn/zlynauth/blob/v0.2.0/docs/v0.2/web-sign-in.md)
+local account for each issuer.
 
 ## Check an already running provider
 

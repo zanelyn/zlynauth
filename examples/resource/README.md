@@ -1,6 +1,6 @@
 # Book catalog resource server
 
-This independent Go module serves a catalog with four books. The handler accepts a Bearer access token issued for its registered audience and checks the exact `catalog:read` scope. The same endpoint can be called by the checkout’s `examples/native` client.
+This independent Go module serves a catalog with four books. The handler accepts a Bearer access token issued for its registered audience and checks the exact `catalog:read` scope. The same endpoint can be called by the checkout's `examples/native` client.
 
 Register the catalog with your OAuth issuer and enable the `catalog:read` scope for its clients. Configure these environment variables before starting the server.
 
@@ -28,4 +28,4 @@ Reuse one discovered `resource.Issuer` across resource verifiers to share its in
 
 An introspection HTTP 401 also matches `ErrClientAuthenticationRejected`. The catalog logs a fixed diagnostic and returns HTTP 503. An introspection HTTP 429 with a valid `Retry-After` value suppresses requests for that client ID on the discovered issuer for up to one minute. While that deadline is active, verification immediately returns `ErrUnavailable` and the catalog responds with HTTP 503.
 
-The catalog browser check runs this server alongside the separate native example with a disposable OAuth issuer and Chromium. See `acceptance/README.md` in the checkout for the command. [v0.2 native and resource acceptance record (简体中文)](https://github.com/zanelyn/zlynauth/blob/v0.2.0/docs/v0.2/native-resource.md)
+The catalog browser check runs this server alongside the separate native example with a disposable OAuth issuer and Chromium. See `acceptance/README.md` in the checkout for the command.

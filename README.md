@@ -8,7 +8,7 @@ English | [简体中文](README.zh-CN.md)
 [![Version](https://img.shields.io/github/v/tag/zanelyn/zlynauth?sort=semver&label=version)](https://github.com/zanelyn/zlynauth/tags)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](LICENSE)
 
-[Web Guide](docs/web-sign-in.md) · [Device Flow](docs/device-authorization.md) · [Signing Algorithms](docs/signing-algorithms.md) · [Examples](#examples) · [Feedback](#feedback-and-security) · [Security](SECURITY.md)
+[Web Guide](docs/web-sign-in.md) · [Device Flow](docs/device-authorization.md) · [Signing Algorithms](docs/signing-algorithms.md) · [Examples](#examples) · [Changelog](CHANGELOG.md) · [Feedback](#feedback-and-security) · [Security](SECURITY.md)
 
 ZlynAuth provides OpenID Connect browser sign-in and logout, native OAuth 2.0 authorization, and resource access-token verification for Go applications. Applications choose their trusted issuer, accounts, sessions, and authorization rules.
 
@@ -153,7 +153,7 @@ Shared Go engineering tooling and conventions are maintained in [`zanelyn/go-fou
 - [Documentation rules](docs/AGENTS.md)
 - [Acceptance runners](acceptance/README.md)
 - [Application sign-in design decision (简体中文)](docs/project/decisions/application-sign-in.md)
-- [v0.2.0 Release Checklist (简体中文)](docs/v0.2/public-candidate.md)
+- [Changelog](CHANGELOG.md)
 
 ## Feedback and Security
 
